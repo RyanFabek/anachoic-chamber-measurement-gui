@@ -1,0 +1,558 @@
+"""
+main_window.py — the QMainWindow shell.
+
+Layout rules (ui agent spec):
+  * everything is a dockable/floatable/closable QDockWidget, EXCEPT
+  * the TOP TOOLBAR (instrument status pills + Pause/Abort — the operator
+    must never lose the abort button) and
+  * the BOTTOM TRANSPORT BAR (progress + ETA + state label),
+    which are non-movable, non-floatable and excluded from the dock
+    context menu so they cannot be hidden.
+
+Executor coupling: ONE input — ``executor.event_emitted(dict)`` routed
+through ``EventRouter`` — plus ``run.json`` read at rest. Outbound the UI
+touches only ``pause_event`` / ``abort_event`` / ``resume_event``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QAction
+from PyQt6.QtWidgets import (QLabel, QMainWindow, QMenu, QMessageBox,
+                             QProgressBar, QSizePolicy, QToolBar,
+                             QToolButton, QWidget)
+
+from ui import paths
+from ui.dev_replayer import DevEventReplayer
+from ui.dialogs.pause_dialog import PauseDialog
+from ui.dialogs.preflight_dialog import PreflightDialog
+from ui.dialogs.run_config_dialog import RunConfigDialog
+from ui.docks.instruments_dock import InstrumentsDock
+from ui.docks.log_dock import LogDock
+from ui.docks.queue_dock import QueueDock
+from ui.docks.results_dock import ResultsDock
+from ui.docks.run_dock import RunDock
+from ui.docks.sequence_dock import SequenceDock
+from ui.event_router import EventRouter
+from ui.perspectives import PERSPECTIVES, PerspectiveManager
+from ui.plots.heatmap_plot import HeatmapPlotDock
+from ui.plots.polar_plot import PolarPlotDock
+from ui.plots.rect_plot import RectPlotDock
+from ui.queue_runner import QueueRunner
+from ui.units import format_duration_s
+
+_ROLES = ("signal_source", "point_analyzer", "continuous_recorder",
+          "positioner", "safety_logger")
+
+_PILL_STYLE = {
+    "disconnected": "background:#4a4a4a; color:#cccccc;",
+    "connected": "background:#19be6b; color:white;",
+    "error": "background:#ed4014; color:white;",
+    "rf_on": "background:#ed4014; color:white; font-weight:bold;",
+}
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, app_data: Path | None = None,
+                 executor_factory=None,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Chamber measurements")
+        self.setObjectName("main_window")
+        self.setDockNestingEnabled(True)
+        self.setDockOptions(self.dockOptions()
+                            | QMainWindow.DockOption.AllowTabbedDocks)
+
+        self._app_data = Path(app_data) if app_data else paths.app_data_dir()
+        self._executor = None
+        self._preflight_dialog: PreflightDialog | None = None
+        self._current_run_dir: Path | None = None
+
+        # --- event router: the ONE executor input -------------------------
+        self.router = EventRouter(self)
+
+        # --- docks ----------------------------------------------------------
+        profiles = self._app_data / "profiles"
+        sequences = self._app_data / "sequences"
+        runs = self._app_data / "runs"
+        self.instruments_dock = InstrumentsDock(profiles)
+        self.sequence_dock = SequenceDock(sequences)
+        self.run_dock = RunDock()
+        self.results_dock = ResultsDock(runs)
+        self.log_dock = LogDock()
+        self.polar_dock = PolarPlotDock()
+        self.rect_dock = RectPlotDock()
+        self.heatmap_dock = HeatmapPlotDock()
+
+        self.queue_runner = QueueRunner(self._app_data / "queue.json",
+                                        executor_factory=executor_factory,
+                                        parent=self)
+        self.queue_dock = QueueDock(self.queue_runner)
+
+        self._docks = (self.instruments_dock, self.sequence_dock,
+                       self.run_dock, self.results_dock, self.queue_dock,
+                       self.log_dock, self.polar_dock, self.rect_dock,
+                       self.heatmap_dock)
+        for dock in self._docks:
+            dock.setFeatures(
+                dock.features()
+                | dock.DockWidgetFeature.DockWidgetClosable
+                | dock.DockWidgetFeature.DockWidgetMovable
+                | dock.DockWidgetFeature.DockWidgetFloatable)
+
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea,
+                           self.instruments_dock)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea,
+                           self.queue_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
+                           self.sequence_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
+                           self.run_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
+                           self.results_dock)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea,
+                           self.log_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
+                           self.polar_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
+                           self.rect_dock)
+        self.tabifyDockWidget(self.polar_dock, self.rect_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
+                           self.heatmap_dock)
+        self.tabifyDockWidget(self.rect_dock, self.heatmap_dock)
+
+        # --- fixed chrome (NOT dockable, NOT closable) ----------------------
+        self._build_toolbar()
+        self._build_transport_bar()
+        self._build_menus()
+
+        # --- wiring ----------------------------------------------------------
+        self._wire_router()
+        self.instruments_dock.role_status_changed.connect(
+            self._on_role_status)
+        self.results_dock.replay_rows.connect(self._on_replay_rows)
+        self.queue_dock.enqueue_requested.connect(self._on_enqueue_current)
+        self.queue_runner.queue_message.connect(self.log_dock.append_line)
+        self.queue_runner.item_started.connect(self._on_queue_item_started)
+
+        # --- perspectives -----------------------------------------------------
+        self.perspectives = PerspectiveManager(
+            self, self._app_data / "ui_state.json", parent=self)
+        self.perspectives.apply_startup()
+
+        self._check_for_paused_run()
+
+    # ==================================================================
+    # Fixed chrome
+    # ==================================================================
+
+    def _build_toolbar(self) -> None:
+        bar = QToolBar("Status & safety", self)
+        bar.setObjectName("status_toolbar")
+        bar.setMovable(False)
+        bar.setFloatable(False)
+        bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        bar.toggleViewAction().setVisible(False)  # cannot be hidden
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, bar)
+
+        self._pills: dict[str, QLabel] = {}
+        for role in _ROLES:
+            pill = QLabel(role.replace("_", " "))
+            pill.setStyleSheet(
+                f"QLabel {{ {_PILL_STYLE['disconnected']} "
+                f"border-radius: 8px; padding: 3px 10px; margin: 2px; }}")
+            pill.setToolTip(f"{role}: disconnected")
+            bar.addWidget(pill)
+            self._pills[role] = pill
+
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding,
+                             QSizePolicy.Policy.Preferred)
+        bar.addWidget(spacer)
+
+        self._pause_btn = QToolButton()
+        self._pause_btn.setText("Pause")
+        self._pause_btn.setToolTip(
+            "Reach safe hold: RF off verified, axes stopped, "
+            "cursor persisted (C-09)")
+        self._pause_btn.clicked.connect(self._on_pause_clicked)
+        self._pause_btn.setEnabled(False)
+        bar.addWidget(self._pause_btn)
+
+        self._abort_btn = QToolButton()
+        self._abort_btn.setText("ABORT")
+        self._abort_btn.setStyleSheet(
+            "QToolButton { background: #ed4014; color: white; "
+            "font-weight: bold; padding: 4px 14px; }")
+        self._abort_btn.setToolTip("Hard stop, ≤2 s to safe")
+        self._abort_btn.clicked.connect(self._on_abort_clicked)
+        self._abort_btn.setEnabled(False)
+        bar.addWidget(self._abort_btn)
+        self._toolbar = bar
+
+    def _build_transport_bar(self) -> None:
+        bar = QToolBar("Transport", self)
+        bar.setObjectName("transport_bar")
+        bar.setMovable(False)
+        bar.setFloatable(False)
+        bar.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        bar.toggleViewAction().setVisible(False)  # cannot be hidden
+        self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, bar)
+
+        self._state_label = QLabel("idle")
+        self._state_label.setStyleSheet(
+            "font-weight: bold; padding: 0 12px;")
+        bar.addWidget(self._state_label)
+
+        self._progress = QProgressBar()
+        self._progress.setRange(0, 1)
+        self._progress.setValue(0)
+        self._progress.setFormat("%v / %m points")
+        self._progress.setMinimumWidth(280)
+        bar.addWidget(self._progress)
+
+        self._eta_label = QLabel("ETA --:--")
+        self._eta_label.setStyleSheet("padding: 0 12px;")
+        bar.addWidget(self._eta_label)
+        self._transport_bar = bar
+
+    def createPopupMenu(self) -> QMenu:  # noqa: N802 (Qt override)
+        """Dock context menu: dock toggles only. The toolbar and transport
+        bar are deliberately excluded so they can never be hidden."""
+        menu = QMenu(self)
+        for dock in self._docks:
+            menu.addAction(dock.toggleViewAction())
+        return menu
+
+    def _build_menus(self) -> None:
+        view_menu = self.menuBar().addMenu("&View")
+        for dock in self._docks:
+            view_menu.addAction(dock.toggleViewAction())
+
+        persp_menu = self.menuBar().addMenu("&Perspective")
+        for name in PERSPECTIVES:
+            action = QAction(name, self)
+            action.triggered.connect(
+                lambda _checked=False, n=name: self.perspectives.switch_to(n))
+            persp_menu.addAction(action)
+        persp_menu.addSeparator()
+        reset = QAction("Reset current to default", self)
+        reset.triggered.connect(lambda: self.perspectives.reset())
+        persp_menu.addAction(reset)
+
+        run_menu = self.menuBar().addMenu("&Run")
+        cfg = QAction("Run configuration…", self)
+        cfg.triggered.connect(self._on_run_config)
+        run_menu.addAction(cfg)
+
+        dev_menu = self.menuBar().addMenu("&Dev")
+        replay = QAction("Replay sample events (dev scaffolding)", self)
+        replay.triggered.connect(self._on_dev_replay)
+        dev_menu.addAction(replay)
+
+    # ==================================================================
+    # Executor attachment (duck-typed; see queue_runner.ExecutorLike)
+    # ==================================================================
+
+    def attach_executor(self, executor) -> None:
+        """Connect the ONE input signal and arm Pause/Abort."""
+        self.detach_executor()
+        self._executor = executor
+        self.router.reset_run()
+        executor.event_emitted.connect(self.router.route)
+        self._pause_btn.setEnabled(True)
+        self._abort_btn.setEnabled(True)
+
+    def detach_executor(self) -> None:
+        if self._executor is not None:
+            try:
+                self._executor.event_emitted.disconnect(self.router.route)
+            except (TypeError, RuntimeError):
+                pass
+        self._executor = None
+        self._pause_btn.setEnabled(False)
+        self._abort_btn.setEnabled(False)
+
+    def set_current_run_dir(self, run_dir: Path | None) -> None:
+        self._current_run_dir = Path(run_dir) if run_dir else None
+
+    def _on_pause_clicked(self) -> None:
+        if self._executor is not None:
+            self._executor.pause_event.set()
+
+    def _on_abort_clicked(self) -> None:
+        # No confirmation dialog: abort must never wait on the operator.
+        if self._executor is not None:
+            self._executor.abort_event.set()
+
+    # ==================================================================
+    # Router wiring
+    # ==================================================================
+
+    def _wire_router(self) -> None:
+        router = self.router
+        self.run_dock.attach_router(router)
+        self.log_dock.attach_router(router)
+        self.results_dock.attach_router(router)
+        for plot in (self.polar_dock, self.rect_dock, self.heatmap_dock):
+            plot.attach_router(router)
+        router.state_changed.connect(self._on_state_changed)
+        router.progress.connect(self._on_progress)
+        router.rf_state.connect(self._on_rf_state)
+        router.error.connect(self._on_error)
+
+    def _on_state_changed(self, event: dict) -> None:
+        payload = event.get("payload", {})
+        to_state = payload.get("to", "?")
+        self._state_label.setText(to_state)
+        if to_state == "preflight":
+            self._open_preflight_dialog()
+        elif to_state == "ready" and self._preflight_dialog is not None:
+            self._preflight_dialog.set_ready()
+        elif to_state == "paused":
+            self._open_pause_dialog()
+        elif to_state == "aborting" and \
+                payload.get("reason") == "instrument_error":
+            self._raise_radiating_alarm(payload.get("reason", ""))
+        if to_state in ("completed", "safe_stopped", "failed"):
+            self.results_dock.refresh_runs()
+
+    def _on_progress(self, event: dict) -> None:
+        payload = event.get("payload", {})
+        total = int(payload.get("points_total", 0))
+        done = int(payload.get("points_done", 0))
+        self._progress.setRange(0, max(total, 1))
+        self._progress.setValue(done)
+        self._eta_label.setText(
+            f"ETA {format_duration_s(payload.get('eta_s'))}")
+
+    def _on_rf_state(self, event: dict) -> None:
+        payload = event.get("payload", {})
+        role = payload.get("role", "signal_source")
+        pill = self._pills.get(role)
+        if pill is None:
+            return
+        if payload.get("state") == "on":
+            self._style_pill(role, "rf_on", "RF ON")
+        elif payload.get("verified"):
+            self._style_pill(role, "connected", "RF off (verified)")
+        else:
+            # off but NOT verified — contractually still-radiating
+            self._style_pill(role, "error", "RF off UNVERIFIED")
+            self._raise_radiating_alarm(
+                f"{role}: RF off could not be verified")
+
+    def _on_error(self, event: dict) -> None:
+        payload = event.get("payload", {})
+        if payload.get("fatal"):
+            QMessageBox.critical(
+                self, "Executor error",
+                f"{payload.get('error_class', '?')}: "
+                f"{payload.get('message', '')}")
+
+    def _raise_radiating_alarm(self, detail: str) -> None:
+        QMessageBox.critical(
+            self, "STILL-RADIATING ALARM",
+            "RF off could not be verified — treat the source as STILL "
+            f"RADIATING.\n\n{detail}\n\nDo not approach the chamber until "
+            "the source is confirmed safe.")
+
+    def _on_role_status(self, role: str, status: str) -> None:
+        self._style_pill(role, status, status)
+
+    def _style_pill(self, role: str, style_key: str, tooltip: str) -> None:
+        pill = self._pills.get(role)
+        if pill is None:
+            return
+        style = _PILL_STYLE.get(style_key, _PILL_STYLE["disconnected"])
+        pill.setStyleSheet(
+            f"QLabel {{ {style} border-radius: 8px; "
+            f"padding: 3px 10px; margin: 2px; }}")
+        pill.setToolTip(f"{role}: {tooltip}")
+
+    # ==================================================================
+    # Dialogs
+    # ==================================================================
+
+    def _open_preflight_dialog(self) -> None:
+        if self._preflight_dialog is not None:
+            self._preflight_dialog.close()
+        dialog = PreflightDialog(
+            all_mock=self.instruments_dock.all_mock(), parent=self)
+        dialog.attach_router(self.router)
+        dialog.abort_requested.connect(self._on_abort_clicked)
+        dialog.start_requested.connect(self._on_preflight_start)
+        dialog.override_logged.connect(
+            lambda checks: self.log_dock.append_line(
+                f"pre-flight OVERRIDE (mock-only) for: {', '.join(checks)}"))
+        self._preflight_dialog = dialog
+        dialog.show()  # modeless: checks stream in via events
+
+    def _on_preflight_start(self) -> None:
+        # Contract gap (reported to lead): the frozen contracts define no
+        # start API. Duck-typed `start()` is attempted when present.
+        start = getattr(self._executor, "start", None)
+        if callable(start):
+            start()
+        else:
+            self.log_dock.append_line(
+                "start requested but executor exposes no start(); "
+                "see contract-gap note in the handoff")
+
+    def _open_pause_dialog(self) -> None:
+        record = self._read_current_run_record()
+        if record is None:
+            self.log_dock.append_line(
+                "paused, but no run.json found to read resume_cursor from")
+            record = {}
+        dialog = PauseDialog(record, executor=self._executor, parent=self)
+        dialog.exec()
+
+    def _read_current_run_record(self) -> dict | None:
+        """Read run.json AT REST (the run is paused/terminal)."""
+        candidates = []
+        if self._current_run_dir is not None:
+            candidates.append(self._current_run_dir / "run.json")
+        runs = self._app_data / "runs"
+        if runs.exists():
+            candidates.extend(sorted(runs.glob("*/run.json"),
+                                     key=lambda p: p.stat().st_mtime,
+                                     reverse=True))
+        for path in candidates:
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            if self._current_run_dir is not None or \
+                    record.get("status") == "paused":
+                return record
+        return None
+
+    def _check_for_paused_run(self) -> None:
+        """On startup, a run.json with status=paused and a resume_cursor is
+        offered for resume (run_record contract). Without an executor the
+        dialog is informational (resume disabled)."""
+        runs = self._app_data / "runs"
+        if not runs.exists():
+            return
+        for path in sorted(runs.glob("*/run.json"),
+                           key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            if record.get("status") == "paused" and \
+                    record.get("resume_cursor"):
+                self.log_dock.append_line(
+                    f"found paused run {record.get('run_id')} — "
+                    "offering resume")
+                PauseDialog(record, executor=self._executor,
+                            parent=self).exec()
+                return
+
+    def _on_run_config(self) -> None:
+        dialog = RunConfigDialog(self._app_data / "profiles", parent=self)
+        if dialog.exec() == dialog.DialogCode.Accepted:
+            profile = dialog.selected_profile()
+            if profile:
+                self.instruments_dock.load_profile(profile)
+                self._operator_note = dialog.operator_note()
+
+    # ==================================================================
+    # Queue + results glue
+    # ==================================================================
+
+    def _on_enqueue_current(self) -> None:
+        sequence = self.sequence_dock.current_sequence()
+        profile = self.instruments_dock.current_profile()
+        if sequence is None or profile is None:
+            self.log_dock.append_line(
+                "enqueue refused: need a valid sequence (Sequence dock) "
+                "and a bench profile (Instruments dock)")
+            return
+        item_id = self.queue_runner.enqueue(
+            label=sequence.get("name", "run"), sequence=sequence,
+            bench_profile=profile,
+            operator_note=getattr(self, "_operator_note", ""))
+        self.log_dock.append_line(
+            f"enqueued {item_id} (sequence + profile snapshotted, C-02)")
+
+    def _on_queue_item_started(self, item_id: str, run_id: str) -> None:
+        executor = self.queue_runner.current_executor()
+        if executor is not None:
+            self.attach_executor(executor)
+        if run_id:
+            self.set_current_run_dir(self._app_data / "runs" / run_id)
+        self.log_dock.append_line(f"queue item {item_id} started ({run_id})")
+
+    def _on_replay_rows(self, rows: list) -> None:
+        for plot in (self.polar_dock, self.rect_dock, self.heatmap_dock):
+            plot.clear()
+            for row in rows:
+                plot.add_point(plot.normalize_row(row))
+
+    # ==================================================================
+    # Perspectives
+    # ==================================================================
+
+    def apply_default_perspective(self, name: str) -> None:
+        """Stock layouts; PerspectiveManager calls this when no saved
+        state exists for ``name``."""
+        for dock in self._docks:
+            dock.setVisible(True)
+        if name == "Authoring":
+            # sequence + instruments prominent, plots hidden
+            for dock in (self.polar_dock, self.rect_dock,
+                         self.heatmap_dock, self.run_dock,
+                         self.results_dock):
+                dock.setVisible(False)
+            self.instruments_dock.raise_()
+            self.sequence_dock.raise_()
+        elif name == "Running":
+            # run dock + plots prominent, sequence collapsed
+            for dock in (self.sequence_dock, self.results_dock):
+                dock.setVisible(False)
+            self.run_dock.raise_()
+            self.polar_dock.raise_()
+        elif name == "Review":
+            # results + plots prominent, queue hidden
+            for dock in (self.queue_dock, self.sequence_dock,
+                         self.run_dock):
+                dock.setVisible(False)
+            self.results_dock.raise_()
+            self.rect_dock.raise_()
+
+    # ==================================================================
+    # Dev scaffolding
+    # ==================================================================
+
+    def _on_dev_replay(self) -> None:
+        """DEV ONLY: replay contracts/examples/events.sample.jsonl through
+        the real router so docks can be exercised without an executor."""
+        self._dev_replayer = DevEventReplayer(parent=self)
+        self.attach_executor(self._dev_replayer)
+        self.log_dock.append_line(
+            "dev: replaying contracts/examples/events.sample.jsonl")
+        self._dev_replayer.start()
+
+    # ==================================================================
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        self.perspectives.save_current()
+        self.instruments_dock.disconnect_all()
+        super().closeEvent(event)
+
+
+def main() -> int:
+    """Entry point: ``python -m ui``."""
+    import sys
+    from PyQt6.QtWidgets import QApplication
+    paths.ensure_layout()
+    app = QApplication(sys.argv)
+    window = MainWindow()
+    window.resize(1400, 900)
+    window.show()
+    return app.exec()
