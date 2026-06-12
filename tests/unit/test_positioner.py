@@ -117,6 +117,93 @@ class TestAbort:
         assert time.time() - t0 < 0.15, "abort_motion must not honor I/O latency"
 
 
+class TestPulseModel:
+    """Deterministic hardware-trigger pulse semantics (C-12; instruments
+    agent handoff): pulses count trigger positions p_k = start + k*increment
+    crossed by a COMMITTED move within the closed swept interval."""
+
+    def _armed(self, start=-180.0, stop=175.0, inc=5.0):
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.configure_position_triggers(AZ, start, stop, inc)
+        mock.move_absolute(AZ, start)  # to the arc start, triggers off
+        mock.enable_triggers()
+        return mock
+
+    def test_full_arc_emits_72_pulses(self):
+        mock = self._armed(-180.0, 175.0, 5.0)
+        mock.move_absolute(AZ, 175.0)
+        assert mock.pulses_emitted == 72
+
+    def test_three_increment_test_arc_emits_4_pulses(self):
+        mock = self._armed(0.0, 20.0, 5.0)
+        mock.move_absolute(AZ, 15.0)  # 3-increment preflight test arc
+        assert mock.pulses_emitted == 4
+
+    def test_enable_resets_disable_preserves(self):
+        mock = self._armed(0.0, 20.0, 5.0)
+        mock.move_absolute(AZ, 20.0)
+        assert mock.pulses_emitted == 5
+        mock.disable_triggers()
+        assert mock.pulses_emitted == 5, "disable_triggers preserves count"
+        mock.enable_triggers()
+        assert mock.pulses_emitted == 0, "enable_triggers starts a fresh arc"
+
+    def test_move_without_enable_emits_nothing(self):
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.configure_position_triggers(AZ, 0.0, 20.0, 5.0)
+        mock.move_absolute(AZ, 20.0)  # configured but never enabled
+        assert mock.pulses_emitted == 0
+
+    def test_aborted_move_emits_no_pulses(self):
+        mock = self._armed(0.0, 20.0, 5.0)
+        mock.move_absolute(AZ, 20.0, wait=False)
+        mock.abort_motion()
+        mock.wait_motion_complete()  # aborted target never commits
+        assert mock.pulses_emitted == 0
+        assert mock.get_position(AZ) == 0.0
+
+    def test_stopped_move_emits_no_pulses(self):
+        mock = self._armed(0.0, 20.0, 5.0)
+        mock.move_absolute(AZ, 20.0, wait=False)
+        mock.stop_axis(AZ)  # graceful stop drops the pending target
+        mock.wait_motion_complete()
+        assert mock.pulses_emitted == 0
+        assert mock.get_position(AZ) == 0.0
+
+    def test_nonpositive_increment_emits_nothing(self):
+        mock = self._armed(0.0, 20.0, 0.0)
+        mock.move_absolute(AZ, 20.0)
+        assert mock.pulses_emitted == 0
+
+    def test_other_axis_motion_emits_nothing(self):
+        mock = self._armed(0.0, 20.0, 5.0)
+        mock.enable_axis(EL)
+        mock.move_absolute(EL, 20.0)  # triggers configured on AZ only
+        assert mock.pulses_emitted == 0
+
+    def test_partial_committed_move_counts_only_crossed_positions(self):
+        mock = self._armed(0.0, 20.0, 5.0)
+        mock.move_absolute(AZ, 12.0)  # closed interval [0, 12]: 0, 5, 10
+        assert mock.pulses_emitted == 3
+
+    def test_reverse_arc_counts_toward_stop(self):
+        mock = self._armed(20.0, 0.0, 5.0)  # p_k step TOWARD stop: 20..0
+        mock.move_absolute(AZ, 0.0)
+        assert mock.pulses_emitted == 5
+
+    def test_pulses_accumulate_across_committed_moves(self):
+        # Two committed legs of the same enabled arc sum their crossings
+        # (the closed-interval rule double-counts the shared boundary
+        # only if a leg actually crosses it; 0->10 then 10->20 crosses
+        # p=10 in both legs).
+        mock = self._armed(0.0, 20.0, 5.0)
+        mock.move_absolute(AZ, 10.0)   # 0, 5, 10
+        mock.move_absolute(AZ, 20.0)   # 10, 15, 20
+        assert mock.pulses_emitted == 6
+
+
 class TestPositionTriggers:
     def test_configure_triggers_tracks_state(self):
         mock = _connected()

@@ -2,7 +2,8 @@
 Shared helpers and frozen-contract constants for the test suite.
 
 The tests agent owns tests/ only. Everything here is derived from the
-frozen contracts in contracts/ (v1, 2026-06-11):
+frozen contracts in contracts/ (v1 2026-06-11; v1.1 re-frozen 2026-06-12,
+ADR-001: C-11..C-14):
   - contracts/interfaces.py
   - contracts/schemas/*.schema.json
   - contracts/executor_events.md
@@ -12,6 +13,8 @@ Skips: code from other agents (instruments mocks/factory, executor, ui
 queue runner) may not be delivered yet. Availability is probed once at
 import time and exposed as skipif marks with the agreed reasons:
     "awaiting instruments agent" / "awaiting executor agent" / "awaiting ui agent"
+All Phase-3 deliverables are merged, so every gate is satisfiable; a skip
+showing up in a full-suite run is a regression.
 """
 
 from __future__ import annotations
@@ -97,11 +100,32 @@ BLOCK_TYPES = {
     "measure.continuous_record", "data.tag", "data.note",
 }
 
-# executor_events.md pre-flight registry (role-independent ids).
+# executor_events.md pre-flight registry (role-independent ids), v1.1.
 PREFLIGHT_CHECK_IDS = {
     "rf.off_at_start", "rf.ambient", "positioner.limits",
-    "positioner.velocity", "sequence.rf_paired", "trigger.count",
+    "positioner.velocity", "sequence.rf_paired", "sequence.hw_compatible",
+    "trigger.count",
 }
+
+# check_ids that appear only in RESULTS, never in the override registry:
+# preflight.policy is emitted when the C-14 override policy itself is
+# violated (non-mock bench, or an unknown override check_id).
+PREFLIGHT_RESULT_ONLY_IDS = {"preflight.policy"}
+
+# bench_profile.schema.json role names (ping.<role> ids derive from these).
+PROFILE_ROLES = {
+    "signal_source", "point_analyzer", "continuous_recorder",
+    "positioner", "safety_logger",
+}
+
+
+def is_known_check_id(check_id: str) -> bool:
+    """True if a recorded check_id is legal per the v1.1 registry
+    (registry ids + ping.<role> + result-only policy ids)."""
+    if check_id in PREFLIGHT_CHECK_IDS or check_id in PREFLIGHT_RESULT_ONLY_IDS:
+        return True
+    return (check_id.startswith("ping.")
+            and check_id[len("ping."):] in PROFILE_ROLES)
 
 ABORT_BUDGET_S = 2.0
 
@@ -296,13 +320,14 @@ def angle_cut_sequence(start_deg: float = 0.0, stop_deg: float = 20.0,
                        step_deg: float = 5.0, settle_s: float = 0.0,
                        measure_type: str = "measure.channel_power",
                        capture_mode: str = "software",
-                       include_rf_off: bool = True) -> dict:
+                       include_rf_off: bool = True,
+                       slew_deg_per_s: float = 10.0) -> dict:
     """Small azimuth cut (default 5 points: 0,5,10,15,20) for fast tests."""
     blocks = [
         {"block_id": "t_enable_az", "type": "motion.enable_axis",
          "params": {"axis": "az"}},
         {"block_id": "t_slew", "type": "motion.set_slew_velocity",
-         "params": {"axis": "az", "deg_per_s": 10.0}},
+         "params": {"axis": "az", "deg_per_s": slew_deg_per_s}},
         {"block_id": "t_src_cw", "type": "source.configure_cw",
          "params": {"freq_hz": 915000000.0, "power_dbm": -10.0}},
         {"block_id": "t_ana_cfg", "type": "analyzer.configure",
@@ -321,6 +346,49 @@ def angle_cut_sequence(start_deg: float = 0.0, stop_deg: float = 20.0,
         blocks.append({"block_id": "t_rf_off", "type": "source.rf_off",
                        "params": {}})
     return make_sequence(blocks, capture_mode=capture_mode)
+
+
+def hw_angle_cut_sequence(start_deg: float = 0.0, stop_deg: float = 20.0,
+                          step_deg: float = 5.0, **kwargs) -> dict:
+    """Small hardware-trigger azimuth cut (default one 5-point arc:
+    0,5,10,15,20).  Shape qualifies for sequence.hw_compatible: the
+    angle-loop body is exactly one measure.channel_power block."""
+    return angle_cut_sequence(start_deg=start_deg, stop_deg=stop_deg,
+                              step_deg=step_deg,
+                              capture_mode="hardware_trigger", **kwargs)
+
+
+def hw_freq_wrapped_sequence(freqs_hz: list[float],
+                             start_deg: float = 0.0, stop_deg: float = 10.0,
+                             step_deg: float = 5.0) -> dict:
+    """flow.freq_loop wrapping one hardware-trigger angle loop (the loop
+    retunes between arcs; it never sits inside one — executor_events.md
+    § Hardware-trigger capture)."""
+    blocks = [
+        {"block_id": "t_enable_az", "type": "motion.enable_axis",
+         "params": {"axis": "az"}},
+        {"block_id": "t_src_cw", "type": "source.configure_cw",
+         "params": {"freq_hz": float(freqs_hz[0]), "power_dbm": -10.0}},
+        {"block_id": "t_ana_cfg", "type": "analyzer.configure",
+         "params": {"center_hz": float(freqs_hz[0]), "span_hz": 10000000.0,
+                    "rbw_hz": 100000.0, "ch_bw_hz": 200000.0,
+                    "ref_level_dbm": 10.0}},
+        {"block_id": "t_rf_on", "type": "source.rf_on", "params": {}},
+        {"block_id": "t_freq_loop", "type": "flow.freq_loop",
+         "params": {"freqs_hz": [float(f) for f in freqs_hz]},
+         "body": [
+             {"block_id": "t_loop", "type": "flow.angle_loop",
+              "params": {"axis": "az", "start_deg": start_deg,
+                         "stop_deg": stop_deg, "step_deg": step_deg,
+                         "settle_s": 0.0},
+              "body": [
+                  {"block_id": "t_meas", "type": "measure.channel_power",
+                   "params": {}},
+              ]},
+         ]},
+        {"block_id": "t_rf_off", "type": "source.rf_off", "params": {}},
+    ]
+    return make_sequence(blocks, capture_mode="hardware_trigger")
 
 
 def expected_angles(start_deg: float, stop_deg: float, step_deg: float) -> list[float]:
@@ -354,42 +422,57 @@ def get_run_engine():
     return RunEngine
 
 
-def make_engine(instruments: dict, sequence: dict, run_dir, profile: dict | None = None):
-    """Construct a RunEngine.
+def make_engine(instruments: dict, sequence: dict, run_dir,
+                profile: dict | None = None, **engine_kwargs):
+    """Construct a RunEngine on the PINNED v1.1 surface only (C-11,
+    executor_events.md § Construction):
 
-    The tests agent spec pins the signature RunEngine(instruments, sequence,
-    run_dir=...). If the delivered engine also requires the bench profile
-    (run_record.schema.json embeds one), fall back to passing it.
+        RunEngine(instruments, sequence, bench_profile, *, runs_dir, ...)
+
+    ``run_dir`` is the PARENT runs directory; the engine creates
+    runs_dir/<run_id>/ itself and exposes it as ``engine.run_dir``.
+    Extra keyword arguments (operator_note, queue_item_id,
+    preflight_overrides, parent) pass through verbatim.
     """
     RunEngine = get_run_engine()
     if profile is None:
         profile = mock_profile()
-    attempts = (
-        # v1.1 pinned surface (executor_events.md § Construction, ADR-001):
-        # the engine takes the PARENT runs dir and nests <run_id>/ itself.
-        lambda: RunEngine(instruments, sequence, profile, runs_dir=run_dir),
-        # v1 signatures (tolerated until the v1.1 executor lands):
-        lambda: RunEngine(instruments, sequence, run_dir=run_dir),
-        lambda: RunEngine(instruments, sequence, profile, run_dir=run_dir),
-        lambda: RunEngine(instruments, sequence, bench_profile=profile,
-                          run_dir=run_dir),
-    )
-    last_error = None
-    for attempt in attempts:
-        try:
-            return attempt()
-        except TypeError as exc:
-            last_error = exc
-    raise last_error
+    try:
+        return RunEngine(instruments, sequence, profile, runs_dir=run_dir,
+                         **engine_kwargs)
+    except TypeError as exc:
+        raise TypeError(
+            "RunEngine no longer matches the pinned v1.1 construction "
+            "surface (executor_events.md § Construction, C-11): "
+            f"{exc}") from exc
 
 
 def run_to_terminal(instruments: dict, sequence: dict, run_dir,
-                    profile: dict | None = None):
+                    profile: dict | None = None, **engine_kwargs):
     """start() + wait() — for runs expected to reach a terminal state."""
-    engine = make_engine(instruments, sequence, run_dir, profile)
+    engine = make_engine(instruments, sequence, run_dir, profile,
+                         **engine_kwargs)
     engine.start()
     engine.wait()
     return engine
+
+
+def on_event(engine, predicate, action, *, once: bool = True) -> None:
+    """Deterministic mid-run hook: run ``action(event)`` the first time an
+    emitted event satisfies ``predicate``.  The engine's event mirror is
+    synchronous in the worker thread (headless Signal stand-in), so this
+    replaces sleep-based race windows in pause/abort/fault-injection tests.
+    """
+    fired = []
+
+    def _slot(event: dict) -> None:
+        if once and fired:
+            return
+        if predicate(event):
+            fired.append(True)
+            action(event)
+
+    engine.event_emitted.connect(_slot)
 
 
 # ---------------------------------------------------------------------------
