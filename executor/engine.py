@@ -24,6 +24,7 @@ from contracts.interfaces import (
     AbortRequested,
     InstrumentError,
     SignalSource,
+    TriggerCountMismatch,
     VerificationError,
 )
 
@@ -54,17 +55,25 @@ class RunEngine(ThreadBase):
     event_emitted = Signal(dict)
 
     def __init__(self, instruments: dict, sequence: dict, bench_profile: dict,
-                 *, run_dir, operator_note: str = "",
-                 queue_item_id: str | None = None, parent=None) -> None:
+                 *, runs_dir, operator_note: str = "",
+                 queue_item_id: str | None = None,
+                 preflight_overrides: list[str] | None = None,
+                 parent=None) -> None:
         super().__init__(parent)
         self.instruments = dict(instruments)
         self.sequence = sequence
         self.bench_profile = bench_profile
-        self.run_dir = Path(run_dir)
         self.operator_note = operator_note
         self.queue_item_id = queue_item_id
+        self.preflight_overrides = list(preflight_overrides or [])
 
+        # C-11: run_id doubles as the run directory name; the engine
+        # creates runs_dir/<run_id>/ itself — callers never compose or
+        # reassign run directories.
         self.run_id = new_run_id()
+        self.runs_dir = Path(runs_dir)
+        self.run_dir = self.runs_dir / self.run_id
+        self.run_dir.mkdir(parents=True, exist_ok=True)
         self.state = "idle"
         self.points_done = 0
         self.points_total = count_points(sequence["blocks"])
@@ -86,6 +95,9 @@ class RunEngine(ThreadBase):
         self._abort_info: dict | None = None
         self._rf_restore: set[str] = set()
         self._held_path: list = []
+        # True when a hardware arc already emitted its own point_discarded
+        # (with the discarded-sample count) — suppresses the generic one.
+        self._hw_discard_emitted = False
         self._created_at = utc_now_iso()
         self._started_at: str | None = None
         self._ended_at: str | None = None
@@ -114,12 +126,12 @@ class RunEngine(ThreadBase):
         if self.state == "paused":
             self.resume_event.set()
 
-    def wait(self, timeout: float | None = None) -> bool:
+    def wait(self, timeout_s: float | None = None) -> bool:
         """Block until the run reaches a terminal state OR a stable
         paused hold (so callers can inspect the paused run, then
         resume() or abort and wait() again).
         """
-        deadline = None if timeout is None else time.monotonic() + timeout
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
         while self.isRunning():
             if (self._at_safe_hold.is_set()
                     and not self.abort_event.is_set()
@@ -167,13 +179,14 @@ class RunEngine(ThreadBase):
         # idle -> preflight
         self._set_state("preflight", reason="run loaded")
         self._write_record("preflight")
-        passed, checks = run_preflight(self.instruments, self.sequence,
-                                       self.bench_profile, self.events.emit)
+        passed, checks, applied_overrides = run_preflight(
+            self.instruments, self.sequence, self.bench_profile,
+            self.events.emit, overrides=self.preflight_overrides)
         self._preflight = {
             "passed": passed,
             "completed_at": utc_now_iso(),
             "checks": checks,
-            "overrides": [],
+            "overrides": applied_overrides,
         }
         if not passed:
             self._set_state("failed", reason="preflight failed")
@@ -217,13 +230,18 @@ class RunEngine(ThreadBase):
         except AbortRequested as exc:
             self._abort_path(reason="operator", detail=str(exc))
         except (InstrumentError, ExecutorError) as exc:
-            self.events.emit("error", {
+            payload = {
                 "error_class": type(exc).__name__,
                 "message": str(exc),
                 "block_id": getattr(exc, "block_id", None)
                 or self._current_block_id,
                 "fatal": True,
-            })
+            }
+            if isinstance(exc, TriggerCountMismatch):
+                # C-12: the error event carries expected/received.
+                payload["expected"] = exc.expected
+                payload["received"] = exc.received
+            self.events.emit("error", payload)
             self._abort_path(reason="instrument_error", detail=str(exc))
 
     # ------------------------------------------------------------------
@@ -336,9 +354,13 @@ class RunEngine(ThreadBase):
                     self.axis_slot(pc.step_target["axis"]))
 
         # In-flight point: discarded, retaken on resume, never in data.csv.
-        self.events.emit("point_discarded", {
-            "block_id": pc.innermost, "step_index": self.points_done,
-        })
+        # A hardware arc emits its own point_discarded (with the
+        # discarded-sample count) — exactly ONE event either way (C-12).
+        if not self._hw_discard_emitted:
+            self.events.emit("point_discarded", {
+                "block_id": pc.innermost, "step_index": self.points_done,
+            })
+        self._hw_discard_emitted = False
 
         cursor = {
             "block_id": pc.innermost,

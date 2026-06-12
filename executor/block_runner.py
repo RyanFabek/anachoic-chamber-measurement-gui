@@ -8,7 +8,11 @@ conversion ever happens in this layer (C-01).
 
 from __future__ import annotations
 
-from .errors import ExecutorError
+import math
+
+from contracts.interfaces import AbortRequested, TriggerCountMismatch
+
+from .errors import AbortControl, ExecutorError, PauseControl
 from .persistence import utc_now_iso
 
 #: Block types that carry a body (sequence.schema.json).
@@ -53,6 +57,23 @@ def freq_list(params: dict) -> list[float]:
         return [float(f) for f in params["freqs_hz"]]
     return inclusive_range(params["start_hz"], params["stop_hz"],
                            params["step_hz"])
+
+
+def hw_expected_points(start_deg: float, stop_deg: float,
+                       step_deg: float) -> int:
+    """floor((stop-start)/step) + 1 — the hardware-trigger point count
+    (executor_events.md § Hardware-trigger capture)."""
+    if step_deg == 0:
+        raise ExecutorError("loop step must be nonzero", fatal=True)
+    return math.floor((stop_deg - start_deg) / step_deg + 1e-9) + 1
+
+
+def hw_loop_qualifies(block: dict) -> bool:
+    """True if an angle loop has the triggered-capture shape: a body of
+    exactly one measure.channel_power block (no nested loops, no motion
+    blocks, no other measures)."""
+    body = block.get("body") or []
+    return len(body) == 1 and body[0]["type"] == "measure.channel_power"
 
 
 def count_points(blocks: list[dict]) -> int:
@@ -289,6 +310,12 @@ class BlockRunner:
     # -- flow blocks --------------------------------------------------------
 
     def _flow_angle_loop(self, block: dict, path: list | None) -> None:
+        if self.eng.sequence.get("capture_mode") == "hardware_trigger":
+            # C-12: qualifying angle loops run as one continuous arc.
+            # The arc is atomic — resume re-runs the whole arc, so the
+            # resume path is intentionally ignored here.
+            self._hw_angle_arc(block)
+            return
         eng = self.eng
         p = block["params"]
         axis = p["axis"]
@@ -317,6 +344,115 @@ class BlockRunner:
                 eng._sleep(settle_s)
                 self.exec_blocks(block["body"], tail)
                 tail = None
+        finally:
+            eng._frames.pop()
+
+    def _hw_angle_arc(self, block: dict) -> None:
+        """Execute one angle loop as ONE CONTINUOUS hardware-triggered arc
+        (executor_events.md § Hardware-trigger capture, C-12).
+
+        configure triggers -> arm analyzer -> move to start -> enable ->
+        single move across the arc -> disable (every exit path) -> fetch ->
+        one trigger_capture event, then one point_measured row per angle.
+
+        The arc is atomic: pause/abort mid-arc stops the axis, disables
+        triggers and discards the partial capture entirely (one
+        point_discarded event with the discarded-sample count); the
+        resume cursor's step_target is the ARC START and resume re-runs
+        the whole arc.  A count mismatch is fatal (instrument_error).
+        """
+        eng = self.eng
+        block_id = block["block_id"]
+        if not hw_loop_qualifies(block):
+            raise ExecutorError(
+                "angle loop is not hardware-trigger compatible (body must "
+                "be exactly one measure.channel_power block)",
+                block_id=block_id, fatal=True)
+        p = block["params"]
+        axis = p["axis"]
+        slot = eng.axis_slot(axis)
+        start = float(p["start_deg"])
+        stop = float(p["stop_deg"])
+        step = float(p["step_deg"])
+        expected = hw_expected_points(start, stop, step)
+        if expected < 1:
+            raise ExecutorError("hardware-trigger arc spans no points",
+                                block_id=block_id, fatal=True)
+        positioner = self.role("positioner")
+        analyzer = self.role("point_analyzer")
+        measure_block_id = block["body"][0]["block_id"]
+
+        # Cursor frame: a hardware loop's loop_indices counts ARCS, not
+        # points, and step_target is pinned to the arc start (C-12).
+        frame = {"block_id": block_id, "index": 0,
+                 "axis": axis, "target_deg": start}
+        eng._frames.append(frame)
+        capture_pending = False
+        try:
+            eng._checkpoint()
+            positioner.configure_position_triggers(slot, start, stop, step)
+            analyzer.arm_external_trigger(expected)
+            capture_pending = True
+            self.move(axis, slot, start)  # to the arc start (keep-alive
+            eng._checkpoint()             # serviced inside the driver, C-06)
+            self.events.emit("step_started", {
+                "block_id": block_id, "axis": axis, "index": 0,
+                "target_deg": stop,
+            })
+            positioner.enable_triggers()
+            try:
+                self.move(axis, slot, stop)  # ONE move across the arc
+                eng._checkpoint()  # a pause/abort during the arc lands here
+            finally:
+                positioner.disable_triggers()  # EVERY exit path
+            capture = analyzer.fetch_triggered_capture()
+            capture_pending = False
+            received = len(capture.values_dbm)
+            self.events.emit("trigger_capture", {
+                "axis": axis, "expected": expected, "received": received,
+                "arc_start_deg": start, "arc_stop_deg": stop,
+                "context": "run",
+            })
+            if received != expected:
+                # Fatal: running -> aborting -> failed, reason
+                # instrument_error; no automatic retry in v1.1.
+                raise TriggerCountMismatch(expected, received)
+            final_position = self.positions.get(axis)
+            for i in range(expected):
+                angle = round(start + i * step, 9)
+                self.positions[axis] = angle  # row stamped with its angle
+                self._commit_row(self._row(
+                    value=float(capture.values_dbm[i]), unit="dBm",
+                    instrument=self._instrument_name(analyzer,
+                                                     "point_analyzer"),
+                    block_id=measure_block_id))
+            self.positions[axis] = final_position
+        except (PauseControl, AbortControl, AbortRequested):
+            # Arc atomicity: make the axis safe, keep triggers disabled,
+            # and discard the partial capture entirely — it never reaches
+            # data.csv; resume retakes the whole arc.
+            try:
+                positioner.stop_axis(slot)
+            except Exception:  # noqa: BLE001 — best effort on the way out
+                pass
+            try:
+                positioner.disable_triggers()
+            except Exception:  # noqa: BLE001
+                pass
+            if capture_pending:
+                discarded = 0
+                try:
+                    discarded = len(analyzer.fetch_triggered_capture()
+                                    .values_dbm)
+                except Exception:  # noqa: BLE001
+                    pass
+                self.events.emit("point_discarded", {
+                    "block_id": block_id,
+                    "step_index": eng.points_done,
+                    "discarded_samples": discarded,
+                })
+                eng._hw_discard_emitted = True
+            raise
         finally:
             eng._frames.pop()
 
