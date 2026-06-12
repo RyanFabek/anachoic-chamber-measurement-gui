@@ -15,11 +15,17 @@ Responsibilities (per the contract and ui agent spec):
   * Park the positioner between items if policy says so.
   * Halt or skip on failure per ``policy.on_failure``.
 
-The executor side is DUCK-TYPED (``ExecutorLike``): nothing here imports
-from ``executor/``. NOTE: the frozen contracts define the executor's
-*output* (events, run.json) and the pause/abort/resume Events, but not the
-call that loads+starts a run; ``ExecutorLike.run()`` below is the minimal
-assumed surface and is flagged to the lead session in the handoff.
+The executor surface is the PINNED v1.1 construction/lifecycle API
+(contracts v1.1, ADR-001 / C-11; executor_events.md § Construction):
+``RunEngine(instruments, sequence, bench_profile, *, runs_dir, ...)`` plus
+``start/wait/isRunning``, ``pause/abort/resume`` and the
+``run_id``/``run_dir``/``state`` attributes. ``ExecutorLike`` below mirrors
+that contract. (The Phase-1 note flagging the assumed duck-typed ``run()``
+API is resolved by ADR-001.) ``executor/`` is still only imported lazily,
+so a UI process without it can edit — but not run — the queue.
+
+The QueueRunner passes NO ``preflight_overrides`` in v1.1 (queue items
+carry none; overrides are a direct-run / RunConfigDialog facility, C-14).
 
 Instruments are reached ONLY via ``instruments.factory.create_instrument``
 and the ABCs — no concrete driver names appear here.
@@ -49,23 +55,39 @@ _TERMINAL_STATES = {"completed", "safe_stopped", "failed"}
 
 @runtime_checkable
 class ExecutorLike(Protocol):
-    """Minimal duck-typed executor surface the UI codes against.
+    """The pinned executor surface (contracts v1.1, ADR-001 / C-11).
 
-    Outputs and the three Events are contract-frozen; ``run()`` is the
-    assumed start API (see module docstring).
+    Mirrors executor_events.md § Construction: the engine is constructed
+    with one (instruments, sequence, bench_profile) plus ``runs_dir``; it
+    generates ``run_id`` at construction and creates ``runs_dir/<run_id>/``
+    itself, exposing it as ``run_dir``. Callers never compose or reassign
+    run directories.
     """
 
     event_emitted: Any            # Qt signal(dict), event.schema.json
+    run_id: str                   # generated at construction
+    run_dir: Path                 # runs_dir/<run_id>, created by the engine
+    state: str                    # executor_events.md state machine
     pause_event: threading.Event
     abort_event: threading.Event
     resume_event: threading.Event
 
-    def run(self, sequence: dict, bench_profile: dict, *,
-            queue_item_id: str | None = None,
-            operator_note: str = "") -> str:
-        """Start the run on the worker thread (non-blocking); returns
-        the run_id."""
+    def start(self) -> None:
+        """Begin the worker thread (non-blocking)."""
         ...
+
+    def wait(self, timeout_s: float | None = None) -> bool:
+        """Block until the thread ends or a stable safe-hold (paused)."""
+        ...
+
+    def isRunning(self) -> bool:  # noqa: N802 (QThread spelling)
+        ...
+
+    def pause(self) -> None: ...
+
+    def abort(self) -> None: ...
+
+    def resume(self) -> None: ...
 
 
 def _utcnow() -> str:
@@ -97,7 +119,7 @@ class QueueRunner(QObject):
 
     def __init__(self,
                  queue: dict | Path | str,
-                 executor_factory: Callable[[], ExecutorLike] | None = None,
+                 executor_factory: Callable[..., ExecutorLike] | None = None,
                  instrument_factory: Callable[..., Any] | None = None,
                  parent: QObject | None = None,
                  *,
@@ -108,9 +130,13 @@ class QueueRunner(QObject):
         in place; nothing touches disk).
 
         ``runs_dir`` is the parent of per-run directories — the contract's
-        ``runs/`` in the on-disk layout (README): each run lands in
-        ``runs_dir/<run_id>/`` and the engine receives that single
-        directory as its ``run_dir``. Required for run_all().
+        ``runs/`` in the on-disk layout (README). It is handed to the
+        engine as-is (C-11): the engine creates ``runs_dir/<run_id>/``
+        itself and exposes it as ``engine.run_dir``. Required to run.
+
+        ``executor_factory``, when given, must accept the pinned v1.1
+        ``RunEngine`` signature (it defaults to the real
+        ``executor.engine.RunEngine``, imported lazily).
         """
         super().__init__(parent)
         self._executor_factory = executor_factory
@@ -120,6 +146,7 @@ class QueueRunner(QObject):
         self._active = False
         self._current_item_id: str | None = None
         self._current_executor: ExecutorLike | None = None
+        self._current_instruments: dict[str, Any] = {}
         if isinstance(queue, dict):
             errors = validation_errors(queue, "queue.schema.json")
             if errors:
@@ -307,10 +334,10 @@ class QueueRunner(QObject):
 
     def start(self) -> None:
         """Begin working the queue (one item at a time)."""
-        if self._executor_factory is None:
+        if self._runs_dir is None:
             raise QueueRunnerError(
-                "no executor available (executor/ not delivered yet); "
-                "the queue can be edited but not run")
+                "running the queue requires runs_dir (each run lands in "
+                "runs_dir/<run_id>/, created by the engine — C-11)")
         if self._active:
             return
         self._active = True
@@ -381,11 +408,7 @@ class QueueRunner(QObject):
             return self._apply_failure_policy(
                 item_id, f"executor error: {type(exc).__name__}: {exc}")
         finally:
-            for instr in instruments.values():
-                try:
-                    instr.disconnect()  # MUST NOT raise per contract
-                except Exception:  # noqa: BLE001
-                    pass
+            self._disconnect_instruments(instruments)
 
         if status == "completed":
             self._set_status(item_id, "done")
@@ -396,20 +419,21 @@ class QueueRunner(QObject):
             item_id, f"run ended in state {status!r}")
 
     def _make_engine(self, instruments: dict, sequence: dict,
-                     profile: dict, item_id: str, note: str):
-        """Build the single-run engine (C-08: the queue feeds it one item
-        at a time). run_id is generated by the engine at construction and
-        "doubles as the run directory name" (run_record.schema.json), so
-        run_dir is pinned to runs_dir/<run_id> immediately after — before
-        start(), which is when the engine first touches run_dir."""
-        from executor.engine import RunEngine  # lazy — UI opens without it
+                     profile: dict, item_id: str, note: str) -> ExecutorLike:
+        """Build the single-run engine via the pinned v1.1 constructor
+        (C-08: the queue feeds it one item at a time; C-11: the engine
+        creates ``runs_dir/<run_id>/`` itself and exposes it as
+        ``engine.run_dir``). No ``preflight_overrides`` — the QueueRunner
+        passes none in v1.1 (C-14)."""
+        if self._executor_factory is not None:
+            make = self._executor_factory
+        else:
+            from executor.engine import RunEngine  # lazy — UI opens without it
+            make = RunEngine
 
-        engine = RunEngine(instruments, sequence, profile,
-                           run_dir=self._runs_dir,
-                           queue_item_id=item_id, operator_note=note)
-        engine.run_dir = self._runs_dir / engine.run_id
-        engine.run_dir.mkdir(parents=True, exist_ok=True)
-        return engine
+        return make(instruments, sequence, profile,
+                    runs_dir=self._runs_dir,
+                    queue_item_id=item_id, operator_note=note)
 
     def _apply_failure_policy(self, item_id: str, reason: str) -> bool:
         """Mark the item per policy.on_failure; True = queue continues."""
@@ -445,22 +469,29 @@ class QueueRunner(QObject):
                                  f"mini pre-flight failed ({detail})")
             return
 
-        executor = self._executor_factory()
+        instruments: dict[str, Any] = {}
+        try:
+            for role, config in profile.get("instruments", {}).items():
+                instruments[role] = self._instrument_factory(role, config)
+            executor = self._make_engine(
+                instruments, copy.deepcopy(item["sequence"]), profile,
+                item_id, item.get("operator_note", ""))
+        except Exception as exc:  # noqa: BLE001 — surface, then policy
+            self._disconnect_instruments(instruments)
+            self._on_item_failed(item_id, f"executor refused run: {exc}")
+            return
         self._current_executor = executor
+        self._current_instruments = instruments
         self._current_item_id = item_id
         executor.event_emitted.connect(self._on_executor_event)
-        self._set_status(item_id, "running")
+        self._set_status(item_id, "running", run_id=executor.run_id)
         try:
-            run_id = executor.run(
-                copy.deepcopy(item["sequence"]), profile,
-                queue_item_id=item_id,
-                operator_note=item.get("operator_note", ""))
+            executor.start()
         except Exception as exc:  # noqa: BLE001 — surface, then policy
             self._detach_executor()
             self._on_item_failed(item_id, f"executor refused run: {exc}")
             return
-        self._set_status(item_id, "running", run_id=run_id)
-        self.item_started.emit(item_id, run_id or "")
+        self.item_started.emit(item_id, executor.run_id)
 
     # ---- executor event watching (sole input: event_emitted dicts) -------
 
@@ -493,6 +524,14 @@ class QueueRunner(QObject):
             self._on_item_failed(
                 item_id, f"run ended in state {to_state!r}")
 
+    @staticmethod
+    def _disconnect_instruments(instruments: dict[str, Any]) -> None:
+        for instr in instruments.values():
+            try:
+                instr.disconnect()  # MUST NOT raise per contract
+            except Exception:  # noqa: BLE001
+                pass
+
     def _detach_executor(self) -> None:
         if self._current_executor is not None:
             try:
@@ -501,6 +540,8 @@ class QueueRunner(QObject):
             except (TypeError, RuntimeError):
                 pass
         self._current_executor = None
+        self._disconnect_instruments(self._current_instruments)
+        self._current_instruments = {}
 
     def _on_item_failed(self, item_id: str, reason: str) -> None:
         policy = self._data["policy"]["on_failure"]
