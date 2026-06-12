@@ -412,8 +412,18 @@ class MainWindow(QMainWindow):
         # and proceeds ready -> running itself. (The v1 "contract gap"
         # note about a missing start API is resolved by the pinned
         # construction/lifecycle API, ADR-001.)
-        if self._executor is not None and not self._executor.isRunning():
+        # Single-run guard: a finished engine must never be restarted (it
+        # would reuse run_dir and reset the event seq counter — observed
+        # corrupting a run record). Only a fresh engine may start.
+        if (self._executor is not None
+                and self._executor.state == "idle"
+                and not self._executor.isRunning()):
             self._executor.start()
+        elif self._executor is not None:
+            self.log_dock.append_line(
+                "start ignored: engine already ran "
+                f"(state={self._executor.state!r}); open Run Config "
+                "to start a new run")
 
     def _open_pause_dialog(self) -> None:
         record = self._read_current_run_record()

@@ -102,10 +102,24 @@ class RunEngine(ThreadBase):
         self._started_at: str | None = None
         self._ended_at: str | None = None
         self._paused_total_s = 0.0
+        self._start_consumed = False  # single-run guard (see start())
 
     # ------------------------------------------------------------------
     # Control surface (callable from any thread)
     # ------------------------------------------------------------------
+
+    def start(self) -> None:
+        """Begin the single run. A RunEngine executes exactly once
+        (executor_events.md rule 8: terminal states never re-enter the
+        machine) — restarting a finished engine would reuse run_dir,
+        reset the seq counter and corrupt the artifacts. Construct a new
+        engine for a new run."""
+        if self._start_consumed:
+            raise ExecutorError(
+                f"RunEngine is single-run (state={self.state!r}); "
+                "construct a new RunEngine for a new run", fatal=True)
+        self._start_consumed = True
+        super().start()
 
     def pause(self) -> None:
         self.pause_event.set()

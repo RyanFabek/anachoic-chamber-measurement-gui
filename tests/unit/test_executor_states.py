@@ -98,3 +98,38 @@ class TestFailurePath:
         assert mock_instruments["signal_source"].get_rf_state() is False, (
             "failed run left RF radiating"
         )
+
+
+class TestSingleRunGuard:
+    """Regression: a finished engine restarted via the UI reused run_dir,
+    reset the seq counter (illegal completed->preflight transition) and
+    corrupted the manifest (run_20260612_205035_53zr). One engine = one
+    run, per executor_events.md rule 8."""
+
+    def test_restarting_terminal_engine_raises(self, mock_instruments,
+                                               short_sequence, tmp_path):
+        from executor.errors import ExecutorError
+
+        engine = support.run_to_terminal(mock_instruments, short_sequence,
+                                         tmp_path)
+        assert support.read_run(tmp_path)["status"] == "completed"
+        with pytest.raises(ExecutorError):
+            engine.start()
+
+    def test_restart_attempt_leaves_artifacts_intact(self, mock_instruments,
+                                                     short_sequence, tmp_path):
+        from executor.errors import ExecutorError
+
+        engine = support.run_to_terminal(mock_instruments, short_sequence,
+                                         tmp_path)
+        events_before = support.read_events(tmp_path)
+        rows_before = support.read_data_rows(tmp_path)
+        try:
+            engine.start()
+        except ExecutorError:
+            pass
+        engine.wait(timeout_s=2.0)
+        assert support.read_events(tmp_path) == events_before
+        assert support.read_data_rows(tmp_path) == rows_before
+        seqs = [e["seq"] for e in events_before]
+        assert seqs == sorted(set(seqs)), "seq must stay monotonic"
