@@ -365,8 +365,10 @@ class FieldFoxChannelScanner:
     continuous capture (start_continuous_recording / stop_recording_and_fetch).
     sweep_controller uses the continuous-capture API.
  
-    The post-save fixed delay (POST_SAVE_SLEEP_S at module top) is the only
-    gate between :MMEMory:STORe:DLOG and the file download. Increase it if
+    The post-save fixed delay is the only gate between :MMEMory:STORe:DLOG
+    and the file download. It is instance-scoped via the post_save_sleep_s
+    constructor argument; when that is None the module-level
+    POST_SAVE_SLEEP_S constant applies (legacy behavior). Increase it if
     you see truncated downloads or "file did not appear" errors.
     """
  
@@ -378,6 +380,7 @@ class FieldFoxChannelScanner:
         device_dir:     str   = '"[INTERNAL]:\\RecordPlayback\\CS"',
         target_file:    str   = '"TempAutoSave.csv"',
         capture_wait_s: float = 5.0,
+        post_save_sleep_s: "float | None" = None,
     ):
         self.ip_addr        = ip_addr
         self.timeout_ms     = timeout_ms
@@ -386,11 +389,25 @@ class FieldFoxChannelScanner:
         self.target_file    = target_file
         self.capture_wait_s = capture_wait_s
         self.name           = "FieldFox"
+
+        # Instance-scoped post-save settle delay. None (the default) falls
+        # back to the module-level POST_SAVE_SLEEP_S at call time, preserving
+        # the legacy single-instrument behavior. Passing a value here makes
+        # the delay private to this instance, so two concurrently configured
+        # scanners with different delays can no longer race on the global.
+        self.post_save_sleep_s = (
+            None if post_save_sleep_s is None else float(post_save_sleep_s))
  
         self._resource_string = f"TCPIP0::{ip_addr}::inst0::INSTR"
         self._rm   = None
         self._inst = None
         self._recording = False
+
+    def _post_save_delay_s(self) -> float:
+        """The effective post-save settle delay for THIS instance."""
+        if self.post_save_sleep_s is not None:
+            return self.post_save_sleep_s
+        return POST_SAVE_SLEEP_S
  
     # ------------------------------------------------------------------
     # Connection management
@@ -510,9 +527,10 @@ class FieldFoxChannelScanner:
         # the save to complete, do NOT verify the catalog, do NOT download,
         # and do NOT delete. The file stays on the device.
         self._inst.write(f':MMEMory:STORe:DLOG {full_path}')
- 
-        print(f"[{self.name}] Waiting {POST_SAVE_SLEEP_S} s for save to complete …")
-        time.sleep(POST_SAVE_SLEEP_S)
+
+        delay_s = self._post_save_delay_s()
+        print(f"[{self.name}] Waiting {delay_s} s for save to complete …")
+        time.sleep(delay_s)
  
         self._recording = False
         print(f"[{self.name}] Recording stopped — saved on device as {full_path}")
@@ -539,10 +557,12 @@ class FieldFoxChannelScanner:
  
         # ---- Fixed wait for save to complete -----------------------------
         # The FieldFox does NOT raise *OPC for STORe:DLOG. This delay is
-        # how we hope the save is done before we try to read it. Change
-        # POST_SAVE_SLEEP_S at the top of this module to tune.
-        print(f"[{self.name}] Waiting {POST_SAVE_SLEEP_S} s for save to complete …")
-        time.sleep(POST_SAVE_SLEEP_S)
+        # how we hope the save is done before we try to read it. Tune via
+        # the post_save_sleep_s constructor argument (instance-scoped), or
+        # POST_SAVE_SLEEP_S at the top of this module (legacy fallback).
+        delay_s = self._post_save_delay_s()
+        print(f"[{self.name}] Waiting {delay_s} s for save to complete …")
+        time.sleep(delay_s)
         # ------------------------------------------------------------------
  
         # Verify the save actually produced a file

@@ -12,6 +12,10 @@ Resolution rules (contracts/schemas/bench_profile.schema.json):
   * `options`     -> driver-specific extras (e.g. fieldfox
                      post_save_sleep_s / device_dir; mocks accept
                      `latency_s`).
+  * First-class limit fields (C-13: `axis_limits_deg`,
+    `max_slew_deg_per_s`, `ambient_limit_v_per_m`) are consumed by the
+    executor's pre-flight, not by this layer — the factory ignores them
+    (and any other unknown profile key) silently.
 
 Adapter modules (and through them pyvisa / pandas / pyserial) are imported
 lazily, only when a real driver is requested — mock-only benches need no

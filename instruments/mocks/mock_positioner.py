@@ -2,7 +2,8 @@
 
 Tracked state (mock rule 3): positions (dict axis->deg), in_motion
 (dict axis->bool), aborted (bool), triggers_configured (bool); plus
-enabled_axes, triggers_enabled, slew_velocities and trigger parameters.
+enabled_axes, triggers_enabled, slew_velocities, trigger parameters and
+pulses_emitted.
 
 Motion model: move_absolute() marks the axis in motion and records the
 pending target; the target is committed by wait_motion_complete() (called
@@ -13,8 +14,29 @@ Abort semantics mirror the real adapter: when the abort event is set
 inside a blocking motion call, the mock calls abort_motion() first, then
 raises AbortRequested.
 
+Hardware-trigger pulse model (C-12, deterministic):
+
+* configure_position_triggers() stores the parameters and does NOT enable.
+* enable_triggers() sets triggers_enabled and RESETS pulses_emitted to 0;
+  disable_triggers() clears triggers_enabled but PRESERVES pulses_emitted
+  so post-arc assertions can read it.
+* When a move COMMITS (wait_motion_complete) on the trigger-configured
+  axis while triggers_enabled, pulses_emitted increases by the number of
+  configured trigger positions crossed: trigger positions are
+  p_k = start_deg + k*increment_deg stepping toward stop_deg for
+  k = 0 .. floor(|stop_deg - start_deg| / increment_deg), and a move from
+  `a` to `b` counts every p_k inside the closed interval
+  [min(a, b), max(a, b)] (1e-9 deg tolerance).
+* Consequently a full-arc move start_deg -> stop_deg emits exactly
+  floor((stop_deg - start_deg) / increment_deg) + 1 pulses — e.g. 72 for
+  -180..175 step 5 — and a partial test arc of N increments starting at
+  start_deg emits N + 1 pulses.
+* Aborted/stopped moves never commit, so they emit no pulses (the partial
+  capture is the executor's to discard). increment_deg <= 0 emits nothing.
+
 Inject faults={"wait_motion_complete": MotionTimeout("stuck axis")} to
-exercise timeout paths.
+exercise timeout paths; all trigger methods honor fault injection too
+(e.g. faults={"enable_triggers": InstrumentError(...)}).
 """
 
 from __future__ import annotations
@@ -51,6 +73,9 @@ class MockPositioner(MockInstrumentBase, Positioner):
         self.enabled_axes: set[int] = set()
         self.slew_velocities: dict[int, float] = {}
         self.trigger_params: dict | None = None
+        #: pulses emitted since the last enable_triggers() (see module
+        #: docstring for the exact crossing model).
+        self.pulses_emitted = 0
         self._pending: dict[int, float] = {}
 
     # ------------------------------------------------------------------
@@ -63,6 +88,31 @@ class MockPositioner(MockInstrumentBase, Positioner):
             self.abort_motion()
             raise AbortRequested(
                 f"[{self.name}] abort requested during {method}")
+
+    def _count_pulses(self, axis: int, from_deg: float,
+                      to_deg: float) -> int:
+        """Trigger positions crossed by a committed move (module docstring).
+
+        Deterministic: counts p_k = start + k*increment (stepping toward
+        stop) lying within the closed swept interval [from, to], with a
+        1e-9 deg tolerance against float drift.
+        """
+        params = self.trigger_params
+        if (not self.triggers_enabled or params is None
+                or params["axis"] != axis):
+            return 0
+        increment = params["increment_deg"]
+        if increment <= 0:
+            return 0
+        start, stop = params["start_deg"], params["stop_deg"]
+        span = abs(stop - start)
+        sign = 1.0 if stop >= start else -1.0
+        k_max = int((span + 1e-9) // increment)
+        lo = min(from_deg, to_deg) - 1e-9
+        hi = max(from_deg, to_deg) + 1e-9
+        return sum(
+            1 for k in range(k_max + 1)
+            if lo <= start + sign * k * increment <= hi)
 
     # ------------------------------------------------------------------
     # Axis enable / status
@@ -107,6 +157,8 @@ class MockPositioner(MockInstrumentBase, Positioner):
         self._io("wait_motion_complete")  # latency = simulated travel time
         self._check_abort_motion("wait_motion_complete")
         for axis, target in self._pending.items():
+            self.pulses_emitted += self._count_pulses(
+                axis, self.positions.get(axis, 0.0), target)
             self.positions[axis] = target
             self.in_motion[axis] = False
         self._pending.clear()
@@ -149,7 +201,9 @@ class MockPositioner(MockInstrumentBase, Positioner):
     def enable_triggers(self) -> None:
         self._io("enable_triggers")
         self.triggers_enabled = True
+        self.pulses_emitted = 0  # fresh arc
 
     def disable_triggers(self) -> None:
         self._io("disable_triggers")
         self.triggers_enabled = False
+        # pulses_emitted is preserved for post-arc assertions.
