@@ -364,15 +364,23 @@ def make_engine(instruments: dict, sequence: dict, run_dir, profile: dict | None
     RunEngine = get_run_engine()
     if profile is None:
         profile = mock_profile()
-    try:
-        return RunEngine(instruments, sequence, run_dir=run_dir)
-    except TypeError:
-        pass
-    try:
-        return RunEngine(instruments, sequence, profile, run_dir=run_dir)
-    except TypeError:
-        return RunEngine(instruments, sequence, bench_profile=profile,
-                         run_dir=run_dir)
+    attempts = (
+        # v1.1 pinned surface (executor_events.md § Construction, ADR-001):
+        # the engine takes the PARENT runs dir and nests <run_id>/ itself.
+        lambda: RunEngine(instruments, sequence, profile, runs_dir=run_dir),
+        # v1 signatures (tolerated until the v1.1 executor lands):
+        lambda: RunEngine(instruments, sequence, run_dir=run_dir),
+        lambda: RunEngine(instruments, sequence, profile, run_dir=run_dir),
+        lambda: RunEngine(instruments, sequence, bench_profile=profile,
+                          run_dir=run_dir),
+    )
+    last_error = None
+    for attempt in attempts:
+        try:
+            return attempt()
+        except TypeError as exc:
+            last_error = exc
+    raise last_error
 
 
 def run_to_terminal(instruments: dict, sequence: dict, run_dir,
