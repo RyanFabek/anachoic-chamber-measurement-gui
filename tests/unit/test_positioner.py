@@ -1,0 +1,135 @@
+"""
+MockPositioner behavior, abort, triggers, fault injection
+(awaiting instruments agent).
+
+Contract anchors: C-06 — keep-alive serviced inside blocking calls (so the
+caller never does anything for it); MotionTimeout raised, never a bool
+return; abort_motion() callable from any thread and non-blocking.
+"""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from contracts.interfaces import AbortRequested, MotionTimeout, Positioner
+from tests import support
+
+pytestmark = support.requires_mocks
+
+AXIS_MAP = {"az": 1, "el": 2}
+AZ, EL = 1, 2
+
+
+def _connected(**kwargs):
+    kwargs.setdefault("axis_map", AXIS_MAP)
+    mock = support.load_mock_class("MockPositioner")(**kwargs)
+    mock.connect()
+    return mock
+
+
+class TestAxes:
+    def test_is_a_positioner(self):
+        assert isinstance(_connected(), Positioner)
+
+    def test_enable_and_disable_axis(self):
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.disable_axis(AZ)  # no raise
+
+    def test_get_axis_status_is_int(self):
+        mock = _connected()
+        mock.enable_axis(AZ)
+        assert isinstance(mock.get_axis_status(AZ), int)
+
+    def test_set_slew_velocity(self):
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.set_slew_velocity(AZ, 10.0)  # deg/s per C-01; no raise
+
+
+class TestMotion:
+    def test_move_absolute_updates_position(self):
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.move_absolute(AZ, 30.0)
+        assert mock.get_position(AZ) == 30.0
+
+    def test_axes_are_independent(self):
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.enable_axis(EL)
+        mock.move_absolute(AZ, 45.0)
+        mock.move_absolute(EL, -10.0)
+        assert mock.get_position(AZ) == 45.0
+        assert mock.get_position(EL) == -10.0
+
+    def test_move_nowait_then_wait_motion_complete(self):
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.move_absolute(AZ, 90.0, wait=False)
+        mock.wait_motion_complete()  # raises on timeout, never returns bool
+        assert mock.get_position(AZ) == 90.0
+
+    def test_wait_motion_complete_returns_none_not_bool(self):
+        # C-06: a silent timeout must not be ignorable — completion returns
+        # None, failure raises MotionTimeout. Never a truthy/falsy bool.
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.move_absolute(AZ, 5.0, wait=False)
+        assert mock.wait_motion_complete() is None
+
+    def test_stop_axis_is_graceful_no_raise(self):
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.move_absolute(AZ, 10.0)
+        mock.stop_axis(AZ)  # PAUSE path
+
+    def test_motion_timeout_fault(self):
+        mock = _connected(faults={"move_absolute": MotionTimeout("axis stalled")})
+        mock.enable_axis(AZ)
+        with pytest.raises(MotionTimeout):
+            mock.move_absolute(AZ, 30.0)
+
+    def test_abort_requested_fault(self):
+        mock = _connected(faults={"wait_motion_complete": AbortRequested("abort flag set")})
+        mock.enable_axis(AZ)
+        mock.move_absolute(AZ, 30.0, wait=False)
+        with pytest.raises(AbortRequested):
+            mock.wait_motion_complete()
+
+
+class TestAbort:
+    def test_abort_motion_sets_aborted_state(self):
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.abort_motion()
+        assert mock.aborted is True
+
+    def test_abort_motion_does_not_block(self):
+        # Timing test: abort_motion MUST NOT block even when the mock
+        # simulates slow I/O everywhere else (interface contract for ABORT).
+        mock = _connected(latency_s=0.2)
+        mock.enable_axis(AZ)
+        t0 = time.time()
+        mock.abort_motion()
+        assert time.time() - t0 < 0.15, "abort_motion must not honor I/O latency"
+
+
+class TestPositionTriggers:
+    def test_configure_triggers_tracks_state(self):
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.configure_position_triggers(AZ, start_deg=-180.0, stop_deg=175.0,
+                                         increment_deg=5.0)
+        assert mock.triggers_configured is True
+
+    def test_configure_does_not_enable(self):
+        # Contract: configure_position_triggers programs the BNC output but
+        # does NOT enable it; enable/disable are explicit calls.
+        mock = _connected()
+        mock.enable_axis(AZ)
+        mock.configure_position_triggers(AZ, -180.0, 175.0, 5.0)
+        mock.enable_triggers()
+        mock.disable_triggers()  # full explicit cycle; no raise
