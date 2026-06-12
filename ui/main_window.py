@@ -26,7 +26,6 @@ from PyQt6.QtWidgets import (QLabel, QMainWindow, QMenu, QMessageBox,
                              QToolButton, QWidget)
 
 from ui import paths
-from ui.dev_replayer import DevEventReplayer
 from ui.dialogs.pause_dialog import PauseDialog
 from ui.dialogs.preflight_dialog import PreflightDialog
 from ui.dialogs.run_config_dialog import RunConfigDialog
@@ -70,6 +69,8 @@ class MainWindow(QMainWindow):
         self._executor = None
         self._preflight_dialog: PreflightDialog | None = None
         self._current_run_dir: Path | None = None
+        self._operator_note = ""
+        self._direct_instruments: dict = {}
 
         # --- event router: the ONE executor input -------------------------
         self.router = EventRouter(self)
@@ -89,7 +90,8 @@ class MainWindow(QMainWindow):
 
         self.queue_runner = QueueRunner(self._app_data / "queue.json",
                                         executor_factory=executor_factory,
-                                        parent=self)
+                                        parent=self,
+                                        runs_dir=runs)
         self.queue_dock = QueueDock(self.queue_runner)
 
         self._docks = (self.instruments_dock, self.sequence_dock,
@@ -248,13 +250,9 @@ class MainWindow(QMainWindow):
         cfg.triggered.connect(self._on_run_config)
         run_menu.addAction(cfg)
 
-        dev_menu = self.menuBar().addMenu("&Dev")
-        replay = QAction("Replay sample events (dev scaffolding)", self)
-        replay.triggered.connect(self._on_dev_replay)
-        dev_menu.addAction(replay)
-
     # ==================================================================
-    # Executor attachment (duck-typed; see queue_runner.ExecutorLike)
+    # Executor attachment (pinned v1.1 surface, C-11; see
+    # queue_runner.ExecutorLike)
     # ==================================================================
 
     def attach_executor(self, executor) -> None:
@@ -303,6 +301,7 @@ class MainWindow(QMainWindow):
         router.progress.connect(self._on_progress)
         router.rf_state.connect(self._on_rf_state)
         router.error.connect(self._on_error)
+        router.trigger_capture.connect(self._on_trigger_capture)
 
     def _on_state_changed(self, event: dict) -> None:
         payload = event.get("payload", {})
@@ -319,6 +318,7 @@ class MainWindow(QMainWindow):
             self._raise_radiating_alarm(payload.get("reason", ""))
         if to_state in ("completed", "safe_stopped", "failed"):
             self.results_dock.refresh_runs()
+            self._disconnect_direct_instruments()
 
     def _on_progress(self, event: dict) -> None:
         payload = event.get("payload", {})
@@ -344,6 +344,22 @@ class MainWindow(QMainWindow):
             self._style_pill(role, "error", "RF off UNVERIFIED")
             self._raise_radiating_alarm(
                 f"{role}: RF off could not be verified")
+
+    def _on_trigger_capture(self, event: dict) -> None:
+        """v1.1 (ADR-001) trigger_capture: context "preflight" feeds the
+        pre-flight checks display (the trigger.count test arc); context
+        "run" is rendered as a run-log line ("arc capture az: 72/72")."""
+        payload = event.get("payload", {})
+        line = (f"arc capture {payload.get('axis', '?')}: "
+                f"{payload.get('received', '?')}"
+                f"/{payload.get('expected', '?')}")
+        if payload.get("context") == "preflight":
+            if self._preflight_dialog is not None:
+                self._preflight_dialog.show_trigger_capture(payload)
+            else:  # dialog gone — keep the result visible somewhere
+                self.log_dock.append_line(f"pre-flight {line}")
+        else:
+            self.log_dock.append_line(line)
 
     def _on_error(self, event: dict) -> None:
         payload = event.get("payload", {})
@@ -392,15 +408,12 @@ class MainWindow(QMainWindow):
         dialog.show()  # modeless: checks stream in via events
 
     def _on_preflight_start(self) -> None:
-        # Contract gap (reported to lead): the frozen contracts define no
-        # start API. Duck-typed `start()` is attempted when present.
-        start = getattr(self._executor, "start", None)
-        if callable(start):
-            start()
-        else:
-            self.log_dock.append_line(
-                "start requested but executor exposes no start(); "
-                "see contract-gap note in the handoff")
+        # v1.1 (C-11): start() begins the worker, which runs pre-flight
+        # and proceeds ready -> running itself. (The v1 "contract gap"
+        # note about a missing start API is resolved by the pinned
+        # construction/lifecycle API, ADR-001.)
+        if self._executor is not None and not self._executor.isRunning():
+            self._executor.start()
 
     def _open_pause_dialog(self) -> None:
         record = self._read_current_run_record()
@@ -455,11 +468,64 @@ class MainWindow(QMainWindow):
 
     def _on_run_config(self) -> None:
         dialog = RunConfigDialog(self._app_data / "profiles", parent=self)
-        if dialog.exec() == dialog.DialogCode.Accepted:
-            profile = dialog.selected_profile()
-            if profile:
-                self.instruments_dock.load_profile(profile)
-                self._operator_note = dialog.operator_note()
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        profile = dialog.selected_profile()
+        if not profile:
+            return
+        self.instruments_dock.load_profile(profile)
+        self._operator_note = dialog.operator_note()
+        self._start_direct_run(profile, dialog.preflight_overrides())
+
+    def _start_direct_run(self, profile: dict,
+                          preflight_overrides: list[str]) -> None:
+        """Direct (non-queue) run: construct the pinned v1.1 RunEngine
+        (C-11) — the engine creates runs_dir/<run_id>/ itself. This is the
+        one path that passes ``preflight_overrides`` (C-14, mock-only;
+        the QueueRunner passes none)."""
+        sequence = self.sequence_dock.current_sequence()
+        if sequence is None:
+            self.log_dock.append_line(
+                "run configuration stored; direct run not started "
+                "(load a valid sequence in the Sequence dock first)")
+            return
+        instruments: dict = {}
+        try:
+            from executor.engine import RunEngine  # lazy — UI opens without it
+            from instruments.factory import create_instrument  # lazy, ABCs only
+            for role, config in profile.get("instruments", {}).items():
+                instruments[role] = create_instrument(role, config)
+            engine = RunEngine(
+                instruments, sequence, profile,
+                runs_dir=self._app_data / "runs",
+                operator_note=self._operator_note,
+                preflight_overrides=preflight_overrides or None)
+        except Exception as exc:  # noqa: BLE001 — operator-facing report
+            self._disconnect_instruments(instruments)
+            self.log_dock.append_line(
+                f"direct run not started: {type(exc).__name__}: {exc}")
+            return
+        self._direct_instruments = instruments
+        self.attach_executor(engine)
+        self.set_current_run_dir(engine.run_dir)
+        if preflight_overrides:
+            self.log_dock.append_line(
+                "pre-flight overrides (mock-only, C-14): "
+                + ", ".join(preflight_overrides))
+        self.log_dock.append_line(f"direct run {engine.run_id} started")
+        engine.start()
+
+    @staticmethod
+    def _disconnect_instruments(instruments: dict) -> None:
+        for instr in instruments.values():
+            try:
+                instr.disconnect()  # MUST NOT raise per contract
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _disconnect_direct_instruments(self) -> None:
+        self._disconnect_instruments(self._direct_instruments)
+        self._direct_instruments = {}
 
     # ==================================================================
     # Queue + results glue
@@ -476,7 +542,7 @@ class MainWindow(QMainWindow):
         item_id = self.queue_runner.enqueue(
             label=sequence.get("name", "run"), sequence=sequence,
             bench_profile=profile,
-            operator_note=getattr(self, "_operator_note", ""))
+            operator_note=self._operator_note)
         self.log_dock.append_line(
             f"enqueued {item_id} (sequence + profile snapshotted, C-02)")
 
@@ -484,7 +550,9 @@ class MainWindow(QMainWindow):
         executor = self.queue_runner.current_executor()
         if executor is not None:
             self.attach_executor(executor)
-        if run_id:
+            # C-11: the engine owns its run directory (runs_dir/<run_id>/).
+            self.set_current_run_dir(executor.run_dir)
+        elif run_id:
             self.set_current_run_dir(self._app_data / "runs" / run_id)
         self.log_dock.append_line(f"queue item {item_id} started ({run_id})")
 
@@ -524,19 +592,6 @@ class MainWindow(QMainWindow):
                 dock.setVisible(False)
             self.results_dock.raise_()
             self.rect_dock.raise_()
-
-    # ==================================================================
-    # Dev scaffolding
-    # ==================================================================
-
-    def _on_dev_replay(self) -> None:
-        """DEV ONLY: replay contracts/examples/events.sample.jsonl through
-        the real router so docks can be exercised without an executor."""
-        self._dev_replayer = DevEventReplayer(parent=self)
-        self.attach_executor(self._dev_replayer)
-        self.log_dock.append_line(
-            "dev: replaying contracts/examples/events.sample.jsonl")
-        self._dev_replayer.start()
 
     # ==================================================================
 

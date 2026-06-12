@@ -69,12 +69,21 @@ class PreflightDialog(QDialog):
     def attach_router(self, router) -> None:
         router.preflight_check.connect(self._on_preflight_event)
         router.state_changed.connect(self._on_state_changed)
+        router.trigger_capture.connect(self._on_trigger_capture)
 
     def _on_preflight_event(self, event: dict) -> None:
         payload = event.get("payload", {})
         self.update_check(payload.get("check_id", "?"),
                           payload.get("result", "?"),
                           payload.get("detail", ""))
+
+    def _on_trigger_capture(self, event: dict) -> None:
+        """v1.1: the trigger.count check runs a short test arc and emits a
+        trigger_capture event with context "preflight" — show it in the
+        checks display. (context "run" events belong to the run log.)"""
+        payload = event.get("payload", {})
+        if payload.get("context") == "preflight":
+            self.show_trigger_capture(payload)
 
     def _on_state_changed(self, event: dict) -> None:
         if event.get("payload", {}).get("to") == "ready":
@@ -107,6 +116,20 @@ class PreflightDialog(QDialog):
 
     def failed_checks(self) -> list[str]:
         return [c for c, r in self._results.items() if r == "fail"]
+
+    def show_trigger_capture(self, payload: dict) -> None:
+        """Render the trigger.count test-arc result (executor_events.md:
+        a short arc of ≤3 increments with triggers enabled). Updates the
+        trigger.count row's detail when present, else the status line;
+        the pass/fail verdict still comes from the preflight_check event."""
+        text = (f"test arc {payload.get('axis', '?')}: "
+                f"{payload.get('received', '?')}"
+                f"/{payload.get('expected', '?')} pulses")
+        row = self._find_row("trigger.count")
+        if row is not None:
+            self._table.setItem(row, 2, QTableWidgetItem(text))
+        else:
+            self._status.setText(f"trigger.count {text}")
 
     # ------------------------------------------------------------------
 

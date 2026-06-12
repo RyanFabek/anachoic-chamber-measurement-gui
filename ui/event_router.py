@@ -7,11 +7,13 @@ router connects to that signal, validates each event, and re-emits it on
 a per-type Qt signal. Docks subscribe to the router; no dock ever touches
 the executor (except the three threading.Events set from the toolbar).
 
-Every event ``type`` in the frozen enum has a handler here. Coverage is
-asserted at import time against the schema, so a (lead-session) contract
-bump that adds a type fails loudly instead of being silently dropped.
+Every event ``type`` in the v1.1 enum has a handler here. Per the v1.1
+event contract (event.schema.json description, ADR-001), consumers MUST
+ignore event types they do not recognize: an event whose type has no
+handler is surfaced on ``unknown_event`` and otherwise dropped — the
+router never raises on it.
 
-Handler -> consumer map (Phase 1):
+Handler -> consumer map:
 
     state_changed    -> transport bar, run dock, pause/pre-flight dialogs,
                         plot docks (clear on ready->running), QueueRunner
@@ -28,13 +30,16 @@ Handler -> consumer map (Phase 1):
     log              -> log dock
     error            -> log dock (highlighted), main window alarm if fatal
     run_summary      -> results dock refresh
+    trigger_capture  -> v1.1 (ADR-001): context "preflight" -> pre-flight
+                        dialog (trigger.count test arc); context "run" ->
+                        run log line ("arc capture az: 72/72")
 """
 
 from __future__ import annotations
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from ui.schemas import event_types, validator_for
+from ui.schemas import validator_for
 
 
 class EventRouter(QObject):
@@ -55,11 +60,14 @@ class EventRouter(QObject):
     log = pyqtSignal(dict)
     error = pyqtSignal(dict)
     run_summary = pyqtSignal(dict)
+    trigger_capture = pyqtSignal(dict)
 
     #: catch-all, emitted for every VALID event after the per-type signal
     event_received = pyqtSignal(dict)
-    #: (event_dict, reason) — schema-invalid or unroutable input; logged,
-    #: never dispatched
+    #: event of a type this router does not recognize — ignored per the
+    #: v1.1 event contract (surfaced here for optional logging only)
+    unknown_event = pyqtSignal(dict)
+    #: (event_dict, reason) — schema-invalid input; logged, never dispatched
     invalid_event = pyqtSignal(dict, str)
     #: (expected_seq, got_seq) — gap in the per-run monotonic counter
     seq_gap = pyqtSignal(int, int)
@@ -71,8 +79,10 @@ class EventRouter(QObject):
         self._validator = validator_for("event.schema.json")
         self._next_seq: int | None = None
 
-        # type -> handler. MUST cover the schema enum exactly (checked
-        # below); add a handler when the lead session adds a type.
+        # type -> handler. Covers the v1.1 schema enum; a type without a
+        # handler is IGNORED at route() time (v1.1 event contract:
+        # consumers MUST ignore unknown event types), so an additive
+        # contract bump cannot break the UI.
         self._handlers = {
             "state_changed": self._on_state_changed,
             "preflight_check": self._on_preflight_check,
@@ -88,13 +98,8 @@ class EventRouter(QObject):
             "log": self._on_log,
             "error": self._on_error,
             "run_summary": self._on_run_summary,
+            "trigger_capture": self._on_trigger_capture,
         }
-        missing = set(event_types()) - set(self._handlers)
-        extra = set(self._handlers) - set(event_types())
-        if missing or extra:
-            raise RuntimeError(
-                f"EventRouter out of sync with event.schema.json: "
-                f"missing handlers {sorted(missing)}, stale {sorted(extra)}")
 
     # ------------------------------------------------------------------
     # Entry point — connect executor.event_emitted to this slot.
@@ -104,17 +109,19 @@ class EventRouter(QObject):
         if not isinstance(event, dict):
             self.invalid_event.emit({}, f"non-dict event: {event!r}")
             return
+        handler = self._handlers.get(event.get("type"))
+        if handler is None:
+            # v1.1 event contract: consumers MUST ignore event types they
+            # do not recognize (additive bumps must not break the UI).
+            # Not validated — our schema copy cannot know future types.
+            self.unknown_event.emit(event)
+            return
         if self._validate and self._validator is not None:
             errors = list(self._validator.iter_errors(event))
             if errors:
                 self.invalid_event.emit(
                     event, "; ".join(e.message for e in errors[:3]))
                 return
-        handler = self._handlers.get(event.get("type"))
-        if handler is None:
-            self.invalid_event.emit(event,
-                                    f"unknown event type {event.get('type')!r}")
-            return
         self._track_seq(event)
         handler(event)
         self.event_received.emit(event)
@@ -177,8 +184,12 @@ class EventRouter(QObject):
     def _on_run_summary(self, event: dict) -> None:
         self.run_summary.emit(event)
 
+    def _on_trigger_capture(self, event: dict) -> None:
+        self.trigger_capture.emit(event)
+
     # ------------------------------------------------------------------
 
     def handled_types(self) -> list[str]:
-        """The event types this router dispatches (== schema enum)."""
+        """The event types this router dispatches (unlisted types are
+        ignored gracefully per the v1.1 event contract)."""
         return sorted(self._handlers)
