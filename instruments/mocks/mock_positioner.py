@@ -37,9 +37,12 @@ class MockPositioner(MockInstrumentBase, Positioner):
 
     def __init__(self, latency_s: float = 0.0, faults: dict | None = None,
                  abort_event: threading.Event | None = None,
-                 errors: list[str] | None = None):
+                 errors: list[str] | None = None,
+                 axis_map: dict | None = None):
         super().__init__(latency_s=latency_s, faults=faults,
                          abort_event=abort_event, errors=errors)
+        #: bench-profile axis name -> axis number (e.g. {"az": 1, "el": 2})
+        self.axis_map: dict = dict(axis_map) if axis_map else {}
         self.positions: dict[int, float] = {}
         self.in_motion: dict[int, bool] = {}
         self.aborted = False

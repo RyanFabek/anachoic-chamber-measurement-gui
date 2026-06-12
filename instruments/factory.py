@@ -26,6 +26,13 @@ import threading
 
 from contracts.interfaces import Instrument
 
+#: every driver key the bench_profile schema allows (its `driver` enum).
+#: Anything outside this set is rejected even for mocks — a typo'd driver
+#: string must never silently resolve.
+_KNOWN_DRIVERS: frozenset[str] = frozenset({
+    "smu200a", "e8257d", "fpl1000", "fieldfox", "ele_ipc", "srm3006", "pnax",
+})
+
 #: role -> driver keys this layer implements in v1. Schema-valid drivers
 #: missing here (e8257d, pnax) fail with a clear pre-flight-able error.
 _SUPPORTED_DRIVERS: dict[str, tuple[str, ...]] = {
@@ -132,11 +139,16 @@ def create_instrument(role: str, config: dict,
             f"unknown instrument role {role!r}; expected one of "
             f"{sorted(_SUPPORTED_DRIVERS)}")
 
+    driver = config.get("driver")
+    if driver is not None and driver not in _KNOWN_DRIVERS:
+        raise ValueError(
+            f"unknown driver {driver!r} for role {role!r}; expected one of "
+            f"{sorted(_KNOWN_DRIVERS)}")
+
     if config.get("mock", False):
         return _create_mock(role, dict(config.get("options") or {}),
                             abort_event)
 
-    driver = config.get("driver")
     if driver not in _SUPPORTED_DRIVERS[role]:
         raise ValueError(
             f"driver {driver!r} is not implemented for role {role!r} in v1 "
