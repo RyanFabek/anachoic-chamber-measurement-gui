@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "chamber/sequence.schema.json",
+  "title": "Measurement sequence (v1)",
+  "description": "Serialized sequence produced by the block editor and consumed by the executor. Units: Hz, dBm, degrees, deg/s, seconds. FROZEN 2026-06-11.",
+  "type": "object",
+  "required": ["schema_version", "sequence_id", "name", "revision", "capture_mode", "blocks"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "sequence_id": { "type": "string", "minLength": 1, "description": "Stable UUID assigned at creation; survives edits." },
+    "name": { "type": "string", "minLength": 1 },
+    "revision": { "type": "integer", "minimum": 1, "description": "Incremented on every save." },
+    "created": { "type": "string", "format": "date-time" },
+    "modified": { "type": "string", "format": "date-time" },
+    "description": { "type": "string" },
+    "capture_mode": {
+      "enum": ["software", "hardware_trigger"],
+      "description": "software = stop/settle/measure per point (v1 executor implements this only). hardware_trigger = continuous scan with ELE-IPC BNC pulses; requires trigger pre-flight."
+    },
+    "blocks": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/block" }
+    }
+  },
+  "$defs": {
+    "block": {
+      "type": "object",
+      "required": ["block_id", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "block_id": { "type": "string", "minLength": 1, "description": "Stable UUID assigned by the editor; referenced by resume_cursor and events." },
+        "type": {
+          "enum": [
+            "source.configure_cw",
+            "source.configure_am",
+            "source.rf_on",
+            "source.rf_off",
+            "analyzer.configure",
+            "analyzer.set_center",
+            "motion.enable_axis",
+            "motion.move_absolute",
+            "motion.set_slew_velocity",
+            "flow.angle_loop",
+            "flow.freq_loop",
+            "flow.repeat",
+            "flow.wait",
+            "measure.channel_power",
+            "measure.marker_peak",
+            "measure.srm_read",
+            "measure.continuous_record",
+            "data.tag",
+            "data.note"
+          ]
+        },
+        "params": {
+          "type": "object",
+          "description": "Per-type parameters. Canonical param names per type are documented in contracts/README.md section 'Block parameter reference'. All numeric params follow the units convention."
+        },
+        "body": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/block" },
+          "description": "Child blocks. Present ONLY on flow.* loop blocks."
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "pattern": "^flow\\.(angle_loop|freq_loop|repeat)$" } } },
+          "then": { "required": ["body"] },
+          "else": { "not": { "required": ["body"] } }
+        }
+      ]
+    }
+  }
+}

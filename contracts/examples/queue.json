@@ -1,0 +1,365 @@
+{
+  "schema_version": 1,
+  "policy": {
+    "on_failure": "halt",
+    "park_between_runs": true,
+    "park_position_deg": 0.0,
+    "preflight_between_runs": true
+  },
+  "items": [
+    {
+      "item_id": "qi_001",
+      "label": "Az cut 915 MHz \u00b7 horizontal pol",
+      "status": "done",
+      "sequence": {
+        "schema_version": 1,
+        "sequence_id": "7f3c2a1e-9b4d-4e8a-b2c1-0d5e6f7a8b9c",
+        "name": "Az cut 915 MHz",
+        "revision": 3,
+        "created": "2026-06-10T09:14:00Z",
+        "modified": "2026-06-11T13:02:11Z",
+        "description": "Single azimuth cut, CW carrier, channel power at each angle.",
+        "capture_mode": "software",
+        "blocks": [
+          {
+            "block_id": "b_enable_az",
+            "type": "motion.enable_axis",
+            "params": {
+              "axis": "az"
+            }
+          },
+          {
+            "block_id": "b_slew",
+            "type": "motion.set_slew_velocity",
+            "params": {
+              "axis": "az",
+              "deg_per_s": 10.0
+            }
+          },
+          {
+            "block_id": "b_src_cw",
+            "type": "source.configure_cw",
+            "params": {
+              "freq_hz": 915000000.0,
+              "power_dbm": -10.0
+            }
+          },
+          {
+            "block_id": "b_ana_cfg",
+            "type": "analyzer.configure",
+            "params": {
+              "center_hz": 915000000.0,
+              "span_hz": 10000000.0,
+              "rbw_hz": 100000.0,
+              "ch_bw_hz": 200000.0,
+              "ref_level_dbm": 10.0
+            }
+          },
+          {
+            "block_id": "b_rf_on",
+            "type": "source.rf_on",
+            "params": {}
+          },
+          {
+            "block_id": "az_sweep_1",
+            "type": "flow.angle_loop",
+            "params": {
+              "axis": "az",
+              "start_deg": -180.0,
+              "stop_deg": 175.0,
+              "step_deg": 5.0,
+              "settle_s": 0.5
+            },
+            "body": [
+              {
+                "block_id": "b_meas_cp",
+                "type": "measure.channel_power",
+                "params": {}
+              }
+            ]
+          },
+          {
+            "block_id": "b_rf_off",
+            "type": "source.rf_off",
+            "params": {}
+          }
+        ]
+      },
+      "bench_profile": {
+        "schema_version": 1,
+        "profile_name": "chamber_a",
+        "description": "Main chamber bench: SMU200A + FPL1000 + ELE-IPC, SRM mocked.",
+        "instruments": {
+          "signal_source": {
+            "driver": "smu200a",
+            "mock": false,
+            "ip": "192.168.2.75",
+            "port": 5025,
+            "timeout_s": 10.0
+          },
+          "point_analyzer": {
+            "driver": "fpl1000",
+            "mock": false,
+            "ip": "192.168.2.76",
+            "port": 5025,
+            "timeout_s": 10.0
+          },
+          "positioner": {
+            "driver": "ele_ipc",
+            "mock": false,
+            "ip": "192.168.10.130",
+            "port": 850,
+            "timeout_s": 5.0,
+            "axis_map": {
+              "az": 1,
+              "el": 2
+            }
+          },
+          "safety_logger": {
+            "driver": "srm3006",
+            "mock": true,
+            "serial_port": "COM15"
+          }
+        }
+      },
+      "run_id": "run_20260611_131702_b7e1",
+      "enqueued_at": "2026-06-11T12:55:00Z"
+    },
+    {
+      "item_id": "qi_002",
+      "label": "Az cut 915 MHz \u00b7 vertical pol",
+      "status": "paused",
+      "sequence": {
+        "schema_version": 1,
+        "sequence_id": "7f3c2a1e-9b4d-4e8a-b2c1-0d5e6f7a8b9c",
+        "name": "Az cut 915 MHz",
+        "revision": 3,
+        "created": "2026-06-10T09:14:00Z",
+        "modified": "2026-06-11T13:02:11Z",
+        "description": "Single azimuth cut, CW carrier, channel power at each angle.",
+        "capture_mode": "software",
+        "blocks": [
+          {
+            "block_id": "b_enable_az",
+            "type": "motion.enable_axis",
+            "params": {
+              "axis": "az"
+            }
+          },
+          {
+            "block_id": "b_slew",
+            "type": "motion.set_slew_velocity",
+            "params": {
+              "axis": "az",
+              "deg_per_s": 10.0
+            }
+          },
+          {
+            "block_id": "b_src_cw",
+            "type": "source.configure_cw",
+            "params": {
+              "freq_hz": 915000000.0,
+              "power_dbm": -10.0
+            }
+          },
+          {
+            "block_id": "b_ana_cfg",
+            "type": "analyzer.configure",
+            "params": {
+              "center_hz": 915000000.0,
+              "span_hz": 10000000.0,
+              "rbw_hz": 100000.0,
+              "ch_bw_hz": 200000.0,
+              "ref_level_dbm": 10.0
+            }
+          },
+          {
+            "block_id": "b_rf_on",
+            "type": "source.rf_on",
+            "params": {}
+          },
+          {
+            "block_id": "az_sweep_1",
+            "type": "flow.angle_loop",
+            "params": {
+              "axis": "az",
+              "start_deg": -180.0,
+              "stop_deg": 175.0,
+              "step_deg": 5.0,
+              "settle_s": 0.5
+            },
+            "body": [
+              {
+                "block_id": "b_meas_cp",
+                "type": "measure.channel_power",
+                "params": {}
+              }
+            ]
+          },
+          {
+            "block_id": "b_rf_off",
+            "type": "source.rf_off",
+            "params": {}
+          }
+        ]
+      },
+      "bench_profile": {
+        "schema_version": 1,
+        "profile_name": "chamber_a",
+        "description": "Main chamber bench: SMU200A + FPL1000 + ELE-IPC, SRM mocked.",
+        "instruments": {
+          "signal_source": {
+            "driver": "smu200a",
+            "mock": false,
+            "ip": "192.168.2.75",
+            "port": 5025,
+            "timeout_s": 10.0
+          },
+          "point_analyzer": {
+            "driver": "fpl1000",
+            "mock": false,
+            "ip": "192.168.2.76",
+            "port": 5025,
+            "timeout_s": 10.0
+          },
+          "positioner": {
+            "driver": "ele_ipc",
+            "mock": false,
+            "ip": "192.168.10.130",
+            "port": 850,
+            "timeout_s": 5.0,
+            "axis_map": {
+              "az": 1,
+              "el": 2
+            }
+          },
+          "safety_logger": {
+            "driver": "srm3006",
+            "mock": true,
+            "serial_port": "COM15"
+          }
+        }
+      },
+      "run_id": "run_20260611_140112_a3f2",
+      "enqueued_at": "2026-06-11T12:55:10Z"
+    },
+    {
+      "item_id": "qi_003",
+      "label": "El cut 915 MHz",
+      "status": "queued",
+      "sequence": {
+        "schema_version": 1,
+        "sequence_id": "7f3c2a1e-9b4d-4e8a-b2c1-0d5e6f7a8b9c",
+        "name": "Az cut 915 MHz",
+        "revision": 3,
+        "created": "2026-06-10T09:14:00Z",
+        "modified": "2026-06-11T13:02:11Z",
+        "description": "Single azimuth cut, CW carrier, channel power at each angle.",
+        "capture_mode": "software",
+        "blocks": [
+          {
+            "block_id": "b_enable_az",
+            "type": "motion.enable_axis",
+            "params": {
+              "axis": "az"
+            }
+          },
+          {
+            "block_id": "b_slew",
+            "type": "motion.set_slew_velocity",
+            "params": {
+              "axis": "az",
+              "deg_per_s": 10.0
+            }
+          },
+          {
+            "block_id": "b_src_cw",
+            "type": "source.configure_cw",
+            "params": {
+              "freq_hz": 915000000.0,
+              "power_dbm": -10.0
+            }
+          },
+          {
+            "block_id": "b_ana_cfg",
+            "type": "analyzer.configure",
+            "params": {
+              "center_hz": 915000000.0,
+              "span_hz": 10000000.0,
+              "rbw_hz": 100000.0,
+              "ch_bw_hz": 200000.0,
+              "ref_level_dbm": 10.0
+            }
+          },
+          {
+            "block_id": "b_rf_on",
+            "type": "source.rf_on",
+            "params": {}
+          },
+          {
+            "block_id": "az_sweep_1",
+            "type": "flow.angle_loop",
+            "params": {
+              "axis": "az",
+              "start_deg": -180.0,
+              "stop_deg": 175.0,
+              "step_deg": 5.0,
+              "settle_s": 0.5
+            },
+            "body": [
+              {
+                "block_id": "b_meas_cp",
+                "type": "measure.channel_power",
+                "params": {}
+              }
+            ]
+          },
+          {
+            "block_id": "b_rf_off",
+            "type": "source.rf_off",
+            "params": {}
+          }
+        ]
+      },
+      "bench_profile": {
+        "schema_version": 1,
+        "profile_name": "chamber_a",
+        "description": "Main chamber bench: SMU200A + FPL1000 + ELE-IPC, SRM mocked.",
+        "instruments": {
+          "signal_source": {
+            "driver": "smu200a",
+            "mock": false,
+            "ip": "192.168.2.75",
+            "port": 5025,
+            "timeout_s": 10.0
+          },
+          "point_analyzer": {
+            "driver": "fpl1000",
+            "mock": false,
+            "ip": "192.168.2.76",
+            "port": 5025,
+            "timeout_s": 10.0
+          },
+          "positioner": {
+            "driver": "ele_ipc",
+            "mock": false,
+            "ip": "192.168.10.130",
+            "port": 850,
+            "timeout_s": 5.0,
+            "axis_map": {
+              "az": 1,
+              "el": 2
+            }
+          },
+          "safety_logger": {
+            "driver": "srm3006",
+            "mock": true,
+            "serial_port": "COM15"
+          }
+        }
+      },
+      "run_id": null,
+      "enqueued_at": "2026-06-11T12:55:20Z"
+    }
+  ]
+}

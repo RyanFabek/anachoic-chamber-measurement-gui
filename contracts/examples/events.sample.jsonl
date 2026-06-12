@@ -1,0 +1,11 @@
+{"seq": 0, "ts": "2026-06-11T14:01:12Z", "type": "state_changed", "payload": {"from": "ready", "to": "running", "reason": "operator start"}}
+{"seq": 1, "ts": "2026-06-11T14:01:12Z", "type": "block_started", "payload": {"block_id": "b_enable_az"}}
+{"seq": 2, "ts": "2026-06-11T14:01:14Z", "type": "rf_state", "payload": {"role": "signal_source", "state": "on", "verified": true}}
+{"seq": 3, "ts": "2026-06-11T14:01:15Z", "type": "motion", "payload": {"axis": "az", "event": "move_started", "target_deg": -180.0, "position_deg": 0.0}}
+{"seq": 4, "ts": "2026-06-11T14:01:33Z", "type": "motion", "payload": {"axis": "az", "event": "move_complete", "target_deg": -180.0, "position_deg": -180.0}}
+{"seq": 5, "ts": "2026-06-11T14:01:34Z", "type": "point_measured", "payload": {"row": {"timestamp": "2026-06-11T14:01:34Z", "az_deg": -180.0, "el_deg": null, "freq_hz": 915000000.0, "source_power_dbm": -10.0, "channel": null, "value": -34.21, "unit": "dBm", "noise_flag": null, "overdriven": null, "instrument": "FPL1000", "block_id": "b_meas_cp", "step_index": 0}}}
+{"seq": 6, "ts": "2026-06-11T14:01:34Z", "type": "progress", "payload": {"points_done": 1, "points_total": 72, "eta_s": 690.0}}
+{"seq": 7, "ts": "2026-06-11T14:07:21Z", "type": "state_changed", "payload": {"from": "running", "to": "pausing", "reason": "operator pause"}}
+{"seq": 8, "ts": "2026-06-11T14:07:22Z", "type": "rf_state", "payload": {"role": "signal_source", "state": "off", "verified": true}}
+{"seq": 9, "ts": "2026-06-11T14:07:22Z", "type": "point_discarded", "payload": {"block_id": "b_meas_cp", "step_index": 13}}
+{"seq": 10, "ts": "2026-06-11T14:07:23Z", "type": "state_changed", "payload": {"from": "pausing", "to": "paused", "reason": "safe hold reached"}}

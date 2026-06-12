@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "chamber/bench_profile.schema.json",
+  "title": "Bench profile (v1)",
+  "description": "Maps abstract instrument roles to concrete drivers and addresses. The executor resolves roles only; it never sees driver names. FROZEN 2026-06-11.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "profile_name",
+    "instruments"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "profile_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "instruments": {
+      "type": "object",
+      "description": "Keyed by role. A profile may omit roles the sequence does not use; pre-flight fails if a required role is missing.",
+      "additionalProperties": false,
+      "properties": {
+        "signal_source": {
+          "$ref": "#/$defs/instrument"
+        },
+        "point_analyzer": {
+          "$ref": "#/$defs/instrument"
+        },
+        "continuous_recorder": {
+          "$ref": "#/$defs/instrument"
+        },
+        "positioner": {
+          "$ref": "#/$defs/positioner_instrument"
+        },
+        "safety_logger": {
+          "$ref": "#/$defs/instrument"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "instrument_core": {
+      "type": "object",
+      "properties": {
+        "driver": {
+          "enum": [
+            "smu200a",
+            "e8257d",
+            "fpl1000",
+            "fieldfox",
+            "ele_ipc",
+            "srm3006",
+            "pnax"
+          ],
+          "description": "Concrete driver key. With mock=true the corresponding Mock<Driver> class is loaded instead; address fields are ignored."
+        },
+        "mock": {
+          "type": "boolean"
+        },
+        "ip": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "serial_port": {
+          "type": "string",
+          "description": "e.g. COM15 \u2014 SRM-3006 only."
+        },
+        "timeout_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "options": {
+          "type": "object",
+          "description": "Driver-specific extras (e.g. fieldfox: post_save_sleep_s, device_dir)."
+        }
+      }
+    },
+    "instrument": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/instrument_core"
+        }
+      ],
+      "required": [
+        "driver",
+        "mock"
+      ],
+      "unevaluatedProperties": false
+    },
+    "positioner_instrument": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/instrument_core"
+        }
+      ],
+      "properties": {
+        "axis_map": {
+          "type": "object",
+          "description": "Logical axis name -> controller slot number. Sequences reference logical names; the executor resolves slots here.",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12
+          }
+        }
+      },
+      "required": [
+        "driver",
+        "mock",
+        "axis_map"
+      ],
+      "unevaluatedProperties": false
+    }
+  }
+}

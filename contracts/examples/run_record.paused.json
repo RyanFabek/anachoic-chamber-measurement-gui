@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "run_id": "run_20260611_140112_a3f2",
+  "status": "paused",
+  "capture_mode": "software",
+  "queue_item_id": "qi_002",
+  "operator_note": "Vertical pol, AUT serial 0042.",
+  "sequence": {
+    "schema_version": 1,
+    "sequence_id": "7f3c2a1e-9b4d-4e8a-b2c1-0d5e6f7a8b9c",
+    "name": "Az cut 915 MHz",
+    "revision": 3,
+    "created": "2026-06-10T09:14:00Z",
+    "modified": "2026-06-11T13:02:11Z",
+    "description": "Single azimuth cut, CW carrier, channel power at each angle.",
+    "capture_mode": "software",
+    "blocks": [
+      {
+        "block_id": "b_enable_az",
+        "type": "motion.enable_axis",
+        "params": {
+          "axis": "az"
+        }
+      },
+      {
+        "block_id": "b_slew",
+        "type": "motion.set_slew_velocity",
+        "params": {
+          "axis": "az",
+          "deg_per_s": 10.0
+        }
+      },
+      {
+        "block_id": "b_src_cw",
+        "type": "source.configure_cw",
+        "params": {
+          "freq_hz": 915000000.0,
+          "power_dbm": -10.0
+        }
+      },
+      {
+        "block_id": "b_ana_cfg",
+        "type": "analyzer.configure",
+        "params": {
+          "center_hz": 915000000.0,
+          "span_hz": 10000000.0,
+          "rbw_hz": 100000.0,
+          "ch_bw_hz": 200000.0,
+          "ref_level_dbm": 10.0
+        }
+      },
+      {
+        "block_id": "b_rf_on",
+        "type": "source.rf_on",
+        "params": {}
+      },
+      {
+        "block_id": "az_sweep_1",
+        "type": "flow.angle_loop",
+        "params": {
+          "axis": "az",
+          "start_deg": -180.0,
+          "stop_deg": 175.0,
+          "step_deg": 5.0,
+          "settle_s": 0.5
+        },
+        "body": [
+          {
+            "block_id": "b_meas_cp",
+            "type": "measure.channel_power",
+            "params": {}
+          }
+        ]
+      },
+      {
+        "block_id": "b_rf_off",
+        "type": "source.rf_off",
+        "params": {}
+      }
+    ]
+  },
+  "bench_profile": {
+    "schema_version": 1,
+    "profile_name": "chamber_a",
+    "description": "Main chamber bench: SMU200A + FPL1000 + ELE-IPC, SRM mocked.",
+    "instruments": {
+      "signal_source": {
+        "driver": "smu200a",
+        "mock": false,
+        "ip": "192.168.2.75",
+        "port": 5025,
+        "timeout_s": 10.0
+      },
+      "point_analyzer": {
+        "driver": "fpl1000",
+        "mock": false,
+        "ip": "192.168.2.76",
+        "port": 5025,
+        "timeout_s": 10.0
+      },
+      "positioner": {
+        "driver": "ele_ipc",
+        "mock": false,
+        "ip": "192.168.10.130",
+        "port": 850,
+        "timeout_s": 5.0,
+        "axis_map": {
+          "az": 1,
+          "el": 2
+        }
+      },
+      "safety_logger": {
+        "driver": "srm3006",
+        "mock": true,
+        "serial_port": "COM15"
+      }
+    }
+  },
+  "preflight": {
+    "passed": true,
+    "completed_at": "2026-06-11T14:00:58Z",
+    "checks": [
+      {
+        "check_id": "ping.signal_source",
+        "result": "pass"
+      },
+      {
+        "check_id": "ping.point_analyzer",
+        "result": "pass"
+      },
+      {
+        "check_id": "ping.positioner",
+        "result": "pass"
+      },
+      {
+        "check_id": "rf.off_at_start",
+        "result": "pass"
+      },
+      {
+        "check_id": "positioner.limits",
+        "result": "pass",
+        "detail": "az -180..175 within -200..200"
+      },
+      {
+        "check_id": "positioner.velocity",
+        "result": "pass"
+      },
+      {
+        "check_id": "sequence.rf_paired",
+        "result": "pass"
+      }
+    ],
+    "overrides": []
+  },
+  "timing": {
+    "created_at": "2026-06-11T14:00:45Z",
+    "started_at": "2026-06-11T14:01:12Z",
+    "ended_at": null,
+    "paused_total_s": 0.0
+  },
+  "resume_cursor": {
+    "block_id": "az_sweep_1",
+    "loop_indices": {
+      "az_sweep_1": 13
+    },
+    "step_target": {
+      "axis": "az",
+      "position_deg": -115.0
+    },
+    "discarded_point": true,
+    "held_position_deg": -127.7,
+    "paused_at": "2026-06-11T14:07:23Z",
+    "rf_state_on_pause": {
+      "signal_source": "off_verified"
+    },
+    "recorder_segment_open": false
+  },
+  "abort_info": null,
+  "data_manifest": {
+    "events_file": "events.jsonl",
+    "rows_file": "data.csv",
+    "columns": [
+      "timestamp",
+      "az_deg",
+      "el_deg",
+      "freq_hz",
+      "source_power_dbm",
+      "channel",
+      "value",
+      "unit",
+      "noise_flag",
+      "overdriven",
+      "instrument",
+      "block_id",
+      "step_index"
+    ],
+    "row_count": 13,
+    "recorder_segments": []
+  }
+}

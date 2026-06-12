@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "profile_name": "chamber_a",
+  "description": "Main chamber bench: SMU200A + FPL1000 + ELE-IPC, SRM mocked.",
+  "instruments": {
+    "signal_source": { "driver": "smu200a", "mock": false, "ip": "192.168.2.75", "port": 5025, "timeout_s": 10.0 },
+    "point_analyzer": { "driver": "fpl1000", "mock": false, "ip": "192.168.2.76", "port": 5025, "timeout_s": 10.0 },
+    "positioner": { "driver": "ele_ipc", "mock": false, "ip": "192.168.10.130", "port": 850, "timeout_s": 5.0, "axis_map": { "az": 1, "el": 2 } },
+    "safety_logger": { "driver": "srm3006", "mock": true, "serial_port": "COM15" }
+  }
+}

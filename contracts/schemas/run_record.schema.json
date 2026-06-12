@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "chamber/run_record.schema.json",
+  "title": "Run record (v1)",
+  "description": "Persisted as runs/<run_id>/run.json. Written atomically (temp file + rename) by the executor only. Snapshots, never references: the sequence and bench profile are embedded verbatim so a run is reproducible even if the originals are later edited. FROZEN 2026-06-11.",
+  "type": "object",
+  "required": ["schema_version", "run_id", "status", "capture_mode", "sequence", "bench_profile", "timing", "data_manifest"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "run_id": {
+      "type": "string",
+      "pattern": "^run_[0-9]{8}_[0-9]{6}_[a-z0-9]{4}$",
+      "description": "run_<YYYYMMDD>_<HHMMSS>_<4-char suffix>; doubles as the run directory name."
+    },
+    "status": {
+      "enum": ["created", "preflight", "running", "pausing", "paused", "resuming", "aborting", "safe_stopped", "completed", "failed"],
+      "description": "Mirrors the executor state machine (see executor_events.md). Terminal: safe_stopped, completed, failed."
+    },
+    "capture_mode": { "enum": ["software", "hardware_trigger"], "description": "Effective mode for this run (copied from the sequence)." },
+    "queue_item_id": { "type": ["string", "null"], "description": "Set when launched by the QueueRunner; null for direct runs." },
+    "operator_note": { "type": "string" },
+    "sequence": { "$ref": "chamber/sequence.schema.json" },
+    "bench_profile": { "$ref": "chamber/bench_profile.schema.json" },
+    "preflight": {
+      "type": "object",
+      "required": ["passed", "checks"],
+      "additionalProperties": false,
+      "properties": {
+        "passed": { "type": "boolean" },
+        "completed_at": { "type": "string", "format": "date-time" },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["check_id", "result"],
+            "additionalProperties": false,
+            "properties": {
+              "check_id": { "type": "string", "description": "e.g. ping.signal_source, positioner.limits, rf.ambient, trigger.count" },
+              "result": { "enum": ["pass", "fail", "skipped", "overridden"] },
+              "detail": { "type": "string" }
+            }
+          }
+        },
+        "overrides": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "check_ids the operator explicitly overrode (logged, mock-mode only by policy)."
+        }
+      }
+    },
+    "timing": {
+      "type": "object",
+      "required": ["created_at"],
+      "additionalProperties": false,
+      "properties": {
+        "created_at": { "type": "string", "format": "date-time" },
+        "started_at": { "type": ["string", "null"], "format": "date-time" },
+        "ended_at": { "type": ["string", "null"], "format": "date-time" },
+        "paused_total_s": { "type": "number", "minimum": 0 }
+      }
+    },
+    "resume_cursor": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/resume_cursor" }],
+      "description": "Non-null only while status is paused (or pausing/resuming). Cleared on successful resume. Survives app restart: a run.json with status=paused and a cursor is offered for resume on startup."
+    },
+    "abort_info": {
+      "oneOf": [{ "type": "null" }, {
+        "type": "object",
+        "required": ["requested_at", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "requested_at": { "type": "string", "format": "date-time" },
+          "reason": { "enum": ["operator", "preflight_failure", "instrument_error", "safety", "queue_policy"] },
+          "detail": { "type": "string" },
+          "rf_off_verified": { "type": "boolean" },
+          "positioner_stopped": { "type": "boolean" },
+          "time_to_safe_s": { "type": "number", "minimum": 0, "description": "Must be <= 2.0 per requirement; recorded for audit." }
+        }
+      }]
+    },
+    "data_manifest": {
+      "type": "object",
+      "required": ["events_file", "rows_file", "columns", "row_count"],
+      "additionalProperties": false,
+      "properties": {
+        "events_file": { "type": "string", "description": "Relative path, normally events.jsonl (append-only, one event per line, see event.schema.json)." },
+        "rows_file": { "type": "string", "description": "Relative path, normally data.csv." },
+        "columns": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Frozen canonical column order — see README 'Canonical data row'. Parsers must select by name, not index, but writers emit this exact order."
+        },
+        "row_count": { "type": "integer", "minimum": 0 },
+        "recorder_segments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["segment", "file"],
+            "additionalProperties": false,
+            "properties": {
+              "segment": { "type": "integer", "minimum": 1 },
+              "file": { "type": "string" },
+              "angle_deg": { "type": ["number", "null"] },
+              "reason": { "enum": ["per_angle", "pause_split"], "description": "pause_split segments are produced when an immediate pause cuts a recording; the parser merges segments by timestamp." }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "resume_cursor": {
+      "type": "object",
+      "required": ["block_id", "loop_indices", "discarded_point", "paused_at", "rf_state_on_pause"],
+      "additionalProperties": false,
+      "properties": {
+        "block_id": { "type": "string", "description": "block_id of the innermost block that was executing when pause completed." },
+        "loop_indices": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 },
+          "description": "Loop block_id (or logical loop name) -> zero-based iteration index at pause."
+        },
+        "step_target": {
+          "type": "object",
+          "required": ["axis", "position_deg"],
+          "additionalProperties": false,
+          "properties": {
+            "axis": { "type": "string", "description": "Logical axis name from the bench profile axis_map." },
+            "position_deg": { "type": "number" }
+          },
+          "description": "Where the interrupted step was headed; resume re-commands this move."
+        },
+        "discarded_point": { "type": "boolean", "description": "True when an in-flight measurement was invalidated; resume retakes it. Discarded points NEVER appear in data.csv." },
+        "held_position_deg": { "type": ["number", "null"], "description": "Where the positioner actually stopped (diagnostic)." },
+        "paused_at": { "type": "string", "format": "date-time" },
+        "rf_state_on_pause": {
+          "type": "object",
+          "additionalProperties": { "enum": ["off_verified", "off_unverified", "on"] },
+          "description": "Role -> RF state at pause. Anything other than off_verified blocks the dialog's safe-state checkmark."
+        },
+        "recorder_segment_open": { "type": "boolean", "description": "True if a continuous recording was split by this pause." }
+      }
+    }
+  }
+}

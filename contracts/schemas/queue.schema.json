@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "chamber/queue.schema.json",
+  "title": "Run queue (v1)",
+  "description": "Persisted as queue.json by the QueueRunner (UI/controller layer). The executor never reads this file — the QueueRunner feeds it one run at a time. FROZEN 2026-06-11.",
+  "type": "object",
+  "required": ["schema_version", "policy", "items"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "policy": {
+      "type": "object",
+      "required": ["on_failure", "park_between_runs"],
+      "additionalProperties": false,
+      "properties": {
+        "on_failure": { "enum": ["halt", "skip"], "description": "halt = stop the queue in a safe state (default); skip = mark failed and continue." },
+        "park_between_runs": { "type": "boolean", "description": "Move positioner to home between items." },
+        "park_position_deg": { "type": "number", "default": 0.0 },
+        "preflight_between_runs": { "const": true, "description": "Not configurable: a mini pre-flight (ping + RF-off verification) always runs before each item." }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["item_id", "label", "status", "sequence", "bench_profile"],
+        "additionalProperties": false,
+        "properties": {
+          "item_id": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["queued", "running", "paused", "done", "failed", "skipped"] },
+          "sequence": { "$ref": "chamber/sequence.schema.json", "description": "Snapshot taken when the item is enqueued — later edits to the source sequence do not affect a queued item." },
+          "bench_profile": { "$ref": "chamber/bench_profile.schema.json" },
+          "run_id": { "type": ["string", "null"], "description": "Set once the item starts; links to runs/<run_id>/run.json." },
+          "enqueued_at": { "type": "string", "format": "date-time" },
+          "operator_note": { "type": "string" }
+        }
+      }
+    }
+  }
+}

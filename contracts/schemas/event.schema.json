@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "chamber/event.schema.json",
+  "title": "Executor event (v1)",
+  "description": "One line of events.jsonl, and identically the payload of the executor's Qt event signal. The executor worker emits these; the UI and the run log are both pure consumers. FROZEN 2026-06-11.",
+  "type": "object",
+  "required": ["seq", "ts", "type", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "seq": { "type": "integer", "minimum": 0, "description": "Monotonic per-run counter; gaps indicate lost events." },
+    "ts": { "type": "string", "format": "date-time" },
+    "type": {
+      "enum": [
+        "state_changed",
+        "preflight_check",
+        "block_started",
+        "block_finished",
+        "step_started",
+        "point_measured",
+        "point_discarded",
+        "rf_state",
+        "motion",
+        "keepalive",
+        "progress",
+        "log",
+        "error",
+        "run_summary"
+      ]
+    },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "state_changed" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["from", "to"],
+            "properties": {
+              "from": { "$ref": "#/$defs/state" },
+              "to": { "$ref": "#/$defs/state" },
+              "reason": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "point_measured" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["row"],
+            "properties": {
+              "row": {
+                "type": "object",
+                "description": "Exactly the canonical data row (README 'Canonical data row'); the CSV writer and the live plots consume the same object.",
+                "required": ["timestamp", "freq_hz", "value", "unit", "instrument"],
+                "properties": {
+                  "timestamp": { "type": "string", "format": "date-time" },
+                  "az_deg": { "type": ["number", "null"] },
+                  "el_deg": { "type": ["number", "null"] },
+                  "freq_hz": { "type": "number" },
+                  "source_power_dbm": { "type": ["number", "null"] },
+                  "channel": { "type": ["string", "null"] },
+                  "value": { "type": "number" },
+                  "unit": { "enum": ["dBm", "V/m"] },
+                  "noise_flag": { "type": ["string", "null"] },
+                  "overdriven": { "type": ["boolean", "null"] },
+                  "instrument": { "type": "string" },
+                  "block_id": { "type": "string" },
+                  "step_index": { "type": ["integer", "null"] }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "progress" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["points_done", "points_total"],
+            "properties": {
+              "points_done": { "type": "integer", "minimum": 0 },
+              "points_total": { "type": "integer", "minimum": 0 },
+              "eta_s": { "type": ["number", "null"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "motion" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["axis", "event"],
+            "properties": {
+              "axis": { "type": "string" },
+              "event": { "enum": ["move_started", "move_complete", "stopped", "aborted", "timeout"] },
+              "target_deg": { "type": ["number", "null"] },
+              "position_deg": { "type": ["number", "null"] }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "rf_state" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["role", "state", "verified"],
+            "properties": {
+              "role": { "type": "string" },
+              "state": { "enum": ["on", "off"] },
+              "verified": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "error" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["error_class", "message"],
+            "properties": {
+              "error_class": { "type": "string", "description": "Exception class name from interfaces.py, or ExecutorError." },
+              "message": { "type": "string" },
+              "block_id": { "type": ["string", "null"] },
+              "fatal": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "state": {
+      "enum": ["idle", "preflight", "ready", "running", "pausing", "paused", "resuming", "aborting", "safe_stopped", "completing", "completed", "failed"]
+    }
+  }
+}
