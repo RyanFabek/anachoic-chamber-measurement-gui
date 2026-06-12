@@ -10,6 +10,7 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
+from ui import theme
 from ui.docks.plot_dock import PlotDock
 
 
@@ -26,7 +27,8 @@ class HeatmapPlotDock(PlotDock):
         self._label = QLabel(
             "Az/El heatmap — Phase 2.\nCollecting points: 0")
         self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._label.setStyleSheet("color: #808080; font-style: italic;")
+        self._label.setStyleSheet(
+            f"color: {theme.TEXT_MUTED}; font-style: italic;")
         layout.addWidget(self._label)
         self.setWidget(body)
 

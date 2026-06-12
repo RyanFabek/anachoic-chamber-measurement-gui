@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (QDockWidget, QFileDialog, QHBoxLayout, QLabel,
                              QVBoxLayout, QWidget)
 from PyQt6.QtCore import Qt
 
+from ui import theme
 from ui.schemas import validation_errors
 
 try:  # optional dependency; degrade to a plain placeholder widget
@@ -26,8 +27,9 @@ try:  # optional dependency; degrade to a plain placeholder widget
 except ImportError:  # pragma: no cover
     _HAVE_WEBENGINE = False
 
-_PLACEHOLDER_HTML = """
-<html><body style="font-family: sans-serif; color: #666;
+_PLACEHOLDER_HTML = f"""
+<html><body style="font-family: sans-serif; color: {theme.TEXT_MUTED};
+                   background: {theme.BG_PANEL};
                    display: flex; align-items: center; justify-content: center;">
   <div style="text-align: center;">
     <h2>Blockly block editor</h2>
@@ -61,7 +63,8 @@ class SequenceDock(QDockWidget):
                 "Blockly editor (Phase 2) — PyQt6-WebEngine not installed;\n"
                 "author sequences in the JSON editor below.")
             self._blockly.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._blockly.setStyleSheet("color: #808080; font-style: italic;")
+            self._blockly.setStyleSheet(
+                f"color: {theme.TEXT_MUTED}; font-style: italic;")
         splitter.addWidget(self._blockly)
 
         # ---- JSON preview / editor ---------------------------------------
@@ -114,11 +117,11 @@ class SequenceDock(QDockWidget):
         name = self._sequence.get("name", "?") if self._sequence else "?"
         rev = self._sequence.get("revision", "?") if self._sequence else "?"
         self._status.setText(f"valid: {name!r} rev {rev}")
-        self._status.setStyleSheet("color: #19be6b;")
+        self._status.setStyleSheet(f"color: {theme.OK};")
 
     def _set_status_error(self, message: str) -> None:
         self._status.setText(message)
-        self._status.setStyleSheet("color: #ed4014;")
+        self._status.setStyleSheet(f"color: {theme.DANGER};")
 
     def _on_load(self) -> None:
         self._sequences_dir.mkdir(parents=True, exist_ok=True)

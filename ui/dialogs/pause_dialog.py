@@ -18,6 +18,7 @@ from __future__ import annotations
 from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QLabel, QPushButton,
                              QVBoxLayout, QWidget)
 
+from ui import theme
 from ui.units import format_deg
 
 _OK = "✓"
@@ -63,7 +64,9 @@ class PauseDialog(QDialog):
             alarm = QLabel("⚠ RF state is NOT off_verified — treat the "
                            "source as possibly still radiating.")
             alarm.setStyleSheet(
-                "color: #ed4014; font-weight: bold; background: #fff0f0;")
+                f"color: {theme.DANGER}; font-weight: bold; "
+                f"background: {theme.DANGER_TINT}; "
+                "padding: 4px 6px; border-radius: 4px;")
             alarm.setWordWrap(True)
             layout.addWidget(alarm)
 

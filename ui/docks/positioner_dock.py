@@ -42,6 +42,7 @@ from PyQt6.QtWidgets import (QComboBox, QDockWidget, QDoubleSpinBox, QFrame,
                              QVBoxLayout, QWidget)
 
 from contracts.interfaces import AbortRequested, MotionTimeout
+from ui import theme
 
 #: executor states during which manual control is locked (run owns the bench)
 _ACTIVE_STATES = frozenset({
@@ -90,14 +91,15 @@ class _AxisRow(QFrame):
         name = QLabel(f"<b>{logical}</b> (slot {slot})")
         top.addWidget(name)
         self._readout = QLabel("—")
-        self._readout.setStyleSheet("font-size: 20px; font-weight: bold;")
+        self._readout.setProperty("variant", "readout")  # QSS: 17px semibold
         self._readout.setAlignment(Qt.AlignmentFlag.AlignRight
                                    | Qt.AlignmentFlag.AlignVCenter)
         top.addWidget(self._readout, stretch=1)
         outer.addLayout(top)
 
         self._status = QLabel("—")
-        self._status.setStyleSheet("color: #808080; font-size: 11px;")
+        self._status.setStyleSheet(
+            f"color: {theme.TEXT_MUTED}; font-size: 11px;")
         self._status.setWordWrap(True)
         outer.addWidget(self._status)
 
@@ -232,20 +234,21 @@ class PositionerDock(QDockWidget):
 
         self._banner = QLabel("run active — manual control locked")
         self._banner.setStyleSheet(
-            "background: #c98a1b; color: #1a1a1a; font-weight: bold; "
-            "padding: 2px 8px;")
+            f"background: {theme.WARN_TINT}; color: {theme.WARN}; "
+            "font-weight: bold; padding: 2px 8px; border-radius: 4px;")
         self._banner.setVisible(False)
         outer.addWidget(self._banner)
 
         self._error_label = QLabel("")
         self._error_label.setStyleSheet(
-            "color: #ed4014; font-size: 11px;")
+            f"color: {theme.DANGER}; font-size: 11px;")
         self._error_label.setWordWrap(True)
         self._error_label.setVisible(False)
         outer.addWidget(self._error_label)
 
         self._empty_label = QLabel("No positioner in the loaded profile.")
-        self._empty_label.setStyleSheet("color: #808080; font-style: italic;")
+        self._empty_label.setStyleSheet(
+            f"color: {theme.TEXT_MUTED}; font-style: italic;")
         outer.addWidget(self._empty_label)
 
         self._rows_holder = QWidget()
@@ -257,10 +260,7 @@ class PositionerDock(QDockWidget):
         outer.addWidget(scroll, stretch=1)
 
         self._stop_all_btn = QPushButton("STOP ALL MOTION")
-        self._stop_all_btn.setProperty("variant", "danger")
-        self._stop_all_btn.setStyleSheet(
-            "QPushButton { background: #ed4014; color: white; "
-            "font-weight: bold; padding: 6px; }")
+        self._stop_all_btn.setProperty("variant", "danger")  # QSS-styled
         self._stop_all_btn.setToolTip(
             "Hard stop, all axes (abort_motion — thread-safe, never queued)")
         self._stop_all_btn.clicked.connect(self._on_stop_all)

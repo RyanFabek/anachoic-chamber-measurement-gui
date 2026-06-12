@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox,
                              QLabel, QListWidget, QListWidgetItem,
                              QPushButton, QVBoxLayout, QWidget)
 
+from ui import theme
 from ui.queue_runner import QueueRunner
 
 _STATUS_GLYPH = {
@@ -65,7 +66,7 @@ class QueueDock(QDockWidget):
         outer.addLayout(policy_row)
         note = QLabel("Mini pre-flight (ping + RF-off verify) always runs "
                       "between items — not configurable.")
-        note.setStyleSheet("color: #808080; font-size: 11px;")
+        note.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
         note.setWordWrap(True)
         outer.addWidget(note)
 

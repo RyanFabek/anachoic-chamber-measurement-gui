@@ -16,11 +16,13 @@ from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
                              QTableWidget, QTableWidgetItem, QVBoxLayout,
                              QWidget)
 
+from ui import theme
+
 _RESULT_COLOR = {
-    "pass": "#19be6b",
-    "fail": "#ed4014",
-    "skipped": "#808080",
-    "overridden": "#c98a1b",
+    "pass": theme.OK,
+    "fail": theme.DANGER,
+    "skipped": theme.TEXT_MUTED,
+    "overridden": theme.WARN,
 }
 
 
@@ -145,7 +147,8 @@ class PreflightDialog(QDialog):
         if failed:
             names = ", ".join(failed)
             self._status.setText(f"FAILED: {names}")
-            self._status.setStyleSheet("color: #ed4014; font-weight: bold;")
+            self._status.setStyleSheet(
+                f"color: {theme.DANGER}; font-weight: bold;")
             self._start_btn.setEnabled(False)
             # Override only exists for all-mock profiles; with real
             # hardware Abort is the only option.

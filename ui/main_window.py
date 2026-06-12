@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (QLabel, QMainWindow, QMenu, QMessageBox,
                              QProgressBar, QSizePolicy, QToolBar,
                              QToolButton, QWidget)
 
-from ui import paths
+from ui import paths, theme
 from ui.dialogs.pause_dialog import PauseDialog
 from ui.dialogs.preflight_dialog import PreflightDialog
 from ui.dialogs.run_config_dialog import RunConfigDialog
@@ -48,10 +48,20 @@ _ROLES = ("signal_source", "point_analyzer", "continuous_recorder",
           "positioner", "safety_logger")
 
 _PILL_STYLE = {
-    "disconnected": "background:#4a4a4a; color:#cccccc;",
-    "connected": "background:#19be6b; color:white;",
-    "error": "background:#ed4014; color:white;",
-    "rf_on": "background:#ed4014; color:white; font-weight:bold;",
+    "disconnected": f"background:{theme.BG_RAISED}; color:{theme.TEXT_MUTED};",
+    "connected": f"background:{theme.OK}; color:{theme.TEXT_BRIGHT};",
+    "error": f"background:{theme.DANGER}; color:{theme.TEXT_BRIGHT};",
+    "rf_on": (f"background:{theme.DANGER}; color:{theme.TEXT_BRIGHT}; "
+              "font-weight:bold;"),
+}
+
+#: transport-bar state label color per executor state (default: TEXT)
+_STATE_COLOR = {
+    "running": theme.ACCENT,
+    "paused": theme.WARN,
+    "failed": theme.DANGER,
+    "aborting": theme.DANGER,
+    "completed": theme.OK,
 }
 
 
@@ -190,9 +200,7 @@ class MainWindow(QMainWindow):
 
         self._abort_btn = QToolButton()
         self._abort_btn.setText("ABORT")
-        self._abort_btn.setStyleSheet(
-            "QToolButton { background: #ed4014; color: white; "
-            "font-weight: bold; padding: 4px 14px; }")
+        self._abort_btn.setProperty("variant", "danger")  # QSS drives style
         self._abort_btn.setToolTip("Hard stop, ≤2 s to safe")
         self._abort_btn.clicked.connect(self._on_abort_clicked)
         self._abort_btn.setEnabled(False)
@@ -209,8 +217,7 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, bar)
 
         self._state_label = QLabel("idle")
-        self._state_label.setStyleSheet(
-            "font-weight: bold; padding: 0 12px;")
+        self._style_state_label("idle")
         bar.addWidget(self._state_label)
 
         self._progress = QProgressBar()
@@ -221,9 +228,16 @@ class MainWindow(QMainWindow):
         bar.addWidget(self._progress)
 
         self._eta_label = QLabel("ETA --:--")
-        self._eta_label.setStyleSheet("padding: 0 12px;")
+        self._eta_label.setStyleSheet(
+            f"color: {theme.TEXT_MUTED}; padding: 0 12px;")
         bar.addWidget(self._eta_label)
         self._transport_bar = bar
+
+    def _style_state_label(self, state: str) -> None:
+        """Color the transport-bar state label per executor state."""
+        color = _STATE_COLOR.get(state, theme.TEXT)
+        self._state_label.setStyleSheet(
+            f"color: {color}; font-weight: bold; padding: 0 12px;")
 
     def createPopupMenu(self) -> QMenu:  # noqa: N802 (Qt override)
         """Dock context menu: dock toggles only. The toolbar and transport
@@ -313,6 +327,7 @@ class MainWindow(QMainWindow):
         payload = event.get("payload", {})
         to_state = payload.get("to", "?")
         self._state_label.setText(to_state)
+        self._style_state_label(to_state)
         if to_state == "preflight":
             self._open_preflight_dialog()
         elif to_state == "ready" and self._preflight_dialog is not None:
@@ -628,6 +643,7 @@ def main() -> int:
     from PyQt6.QtWidgets import QApplication
     paths.ensure_layout()
     app = QApplication(sys.argv)
+    theme.apply_theme(app)
     window = MainWindow()
     window.resize(1400, 900)
     window.show()

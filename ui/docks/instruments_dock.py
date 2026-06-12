@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDockWidget, QFrame,
                              QHBoxLayout, QLabel, QPushButton, QScrollArea,
                              QVBoxLayout, QWidget)
 
+from ui import theme
 from ui.schemas import validation_errors
 
 #: driver key -> quirks footer text builder(options dict)
@@ -45,9 +46,9 @@ _QUIRKS = {
 }
 
 _STATUS_STYLE = {
-    "disconnected": "color: #808080;",
-    "connected": "color: #19be6b; font-weight: bold;",
-    "error": "color: #ed4014; font-weight: bold;",
+    "disconnected": f"color: {theme.TEXT_MUTED};",
+    "connected": f"color: {theme.OK}; font-weight: bold;",
+    "error": f"color: {theme.DANGER}; font-weight: bold;",
 }
 
 
@@ -86,7 +87,7 @@ class _InstrumentCard(QFrame):
             footer = QLabel(quirk(dict(config.get("options") or {})))
             footer.setWordWrap(True)
             footer.setStyleSheet(
-                "color: #c98a1b; font-size: 11px; font-style: italic;")
+                f"color: {theme.WARN}; font-size: 11px; font-style: italic;")
             layout.addWidget(footer)
 
         buttons = QHBoxLayout()
