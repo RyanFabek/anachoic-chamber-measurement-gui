@@ -96,20 +96,42 @@ class QueueRunner(QObject):
     queue_halted = pyqtSignal(str)                # halted by policy; reason
 
     def __init__(self,
-                 queue_path: Path,
+                 queue: dict | Path | str,
                  executor_factory: Callable[[], ExecutorLike] | None = None,
                  instrument_factory: Callable[..., Any] | None = None,
-                 parent: QObject | None = None) -> None:
+                 parent: QObject | None = None,
+                 *,
+                 runs_dir: Path | None = None) -> None:
+        """``queue`` is either the path to ``queue.json`` (persisted mode)
+        or a queue document dict validating against queue.schema.json
+        (document mode: statuses are written back into the caller's dict
+        in place; nothing touches disk).
+
+        ``runs_dir`` is the parent of per-run directories — the contract's
+        ``runs/`` in the on-disk layout (README): each run lands in
+        ``runs_dir/<run_id>/`` and the engine receives that single
+        directory as its ``run_dir``. Required for run_all().
+        """
         super().__init__(parent)
-        self._path = Path(queue_path)
         self._executor_factory = executor_factory
         self._instrument_factory = (instrument_factory
                                     or _default_instrument_factory)
+        self._runs_dir = Path(runs_dir) if runs_dir is not None else None
         self._active = False
         self._current_item_id: str | None = None
         self._current_executor: ExecutorLike | None = None
-        self._data: dict = self._empty_queue()
-        self.load()
+        if isinstance(queue, dict):
+            errors = validation_errors(queue, "queue.schema.json")
+            if errors:
+                raise QueueRunnerError(
+                    "queue document does not validate against "
+                    f"queue.schema.json: {errors[0]}")
+            self._path = None
+            self._data = queue  # shared on purpose — mutated in place
+        else:
+            self._path = Path(queue)
+            self._data = self._empty_queue()
+            self.load()
 
     # ------------------------------------------------------------------
     # Persistence (queue.schema.json; atomic write)
@@ -129,6 +151,9 @@ class QueueRunner(QObject):
         }
 
     def load(self) -> None:
+        if self._path is None:  # document mode — nothing to reload
+            self.queue_changed.emit()
+            return
         if self._path.exists():
             data = json.loads(self._path.read_text())
             errors = validation_errors(data, "queue.schema.json")
@@ -147,6 +172,9 @@ class QueueRunner(QObject):
             raise QueueRunnerError(
                 "refusing to persist a queue.json that violates "
                 f"queue.schema.json: {errors[0]}")
+        if self._path is None:  # document mode — the dict IS the store
+            self.queue_changed.emit()
+            return
         self._path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(self._path.parent),
                                    prefix=".queue-", suffix=".json")
@@ -166,7 +194,7 @@ class QueueRunner(QObject):
     # ------------------------------------------------------------------
 
     @property
-    def path(self) -> Path:
+    def path(self) -> Path | None:
         return self._path
 
     @property
@@ -300,6 +328,101 @@ class QueueRunner(QObject):
             if it["status"] == "queued":
                 return it
         return None
+
+    # ------------------------------------------------------------------
+    # Synchronous driving (headless / harness use — no Qt event loop)
+    # ------------------------------------------------------------------
+
+    def run_all(self) -> None:
+        """Run queued items in order until the queue is empty or
+        ``policy.on_failure == "halt"`` stops it. Blocking.
+
+        Each run lands in ``runs_dir/<run_id>/`` (contract on-disk
+        layout); the final outcome is read from ``run.json`` at rest —
+        the contract-sanctioned executor output (no internals inspected).
+        """
+        if self._runs_dir is None:
+            raise QueueRunnerError("run_all() requires runs_dir")
+        while True:
+            item = self._next_queued()
+            if item is None:
+                self.queue_finished.emit()
+                return
+            if not self._run_item_blocking(item):
+                return  # halted by policy
+
+    def _run_item_blocking(self, item: dict) -> bool:
+        """Run one item to a terminal state; False means halt the queue."""
+        item_id = item["item_id"]
+        profile = copy.deepcopy(item["bench_profile"])
+
+        ok, results = self.run_mini_preflight(profile)
+        self.mini_preflight_result.emit(item_id, results)
+        if not ok:
+            detail = "; ".join(d for _c, passed, d in results if not passed)
+            return self._apply_failure_policy(
+                item_id, f"mini pre-flight failed ({detail})")
+
+        instruments: dict[str, Any] = {}
+        try:
+            for role, config in profile.get("instruments", {}).items():
+                instruments[role] = self._instrument_factory(role, config)
+            engine = self._make_engine(
+                instruments, copy.deepcopy(item["sequence"]), profile,
+                item_id, item.get("operator_note", ""))
+            self._set_status(item_id, "running", run_id=engine.run_id)
+            self.item_started.emit(item_id, engine.run_id)
+            engine.start()
+            engine.wait()
+            run_record = json.loads(
+                (engine.run_dir / "run.json").read_text())
+            status = run_record["status"]
+        except Exception as exc:  # noqa: BLE001 — surface, then policy
+            return self._apply_failure_policy(
+                item_id, f"executor error: {type(exc).__name__}: {exc}")
+        finally:
+            for instr in instruments.values():
+                try:
+                    instr.disconnect()  # MUST NOT raise per contract
+                except Exception:  # noqa: BLE001
+                    pass
+
+        if status == "completed":
+            self._set_status(item_id, "done")
+            self.item_finished.emit(item_id, "done")
+            self._park_if_policy(item["bench_profile"])
+            return True
+        return self._apply_failure_policy(
+            item_id, f"run ended in state {status!r}")
+
+    def _make_engine(self, instruments: dict, sequence: dict,
+                     profile: dict, item_id: str, note: str):
+        """Build the single-run engine (C-08: the queue feeds it one item
+        at a time). run_id is generated by the engine at construction and
+        "doubles as the run directory name" (run_record.schema.json), so
+        run_dir is pinned to runs_dir/<run_id> immediately after — before
+        start(), which is when the engine first touches run_dir."""
+        from executor.engine import RunEngine  # lazy — UI opens without it
+
+        engine = RunEngine(instruments, sequence, profile,
+                           run_dir=self._runs_dir,
+                           queue_item_id=item_id, operator_note=note)
+        engine.run_dir = self._runs_dir / engine.run_id
+        engine.run_dir.mkdir(parents=True, exist_ok=True)
+        return engine
+
+    def _apply_failure_policy(self, item_id: str, reason: str) -> bool:
+        """Mark the item per policy.on_failure; True = queue continues."""
+        self.queue_message.emit(f"item {item_id} failed: {reason}")
+        if self._data["policy"]["on_failure"] == "skip":
+            self._set_status(item_id, "skipped"
+                             if "pre-flight" in reason else "failed")
+            self.item_finished.emit(item_id, self._find(item_id)["status"])
+            return True
+        self._set_status(item_id, "failed")
+        self.item_finished.emit(item_id, "failed")
+        self.queue_halted.emit(reason)
+        return False
 
     def _advance(self) -> None:
         if not self._active:
