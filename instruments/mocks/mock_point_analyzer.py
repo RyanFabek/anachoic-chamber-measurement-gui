@@ -4,9 +4,20 @@ Tracked state (mock rule 3): configured, center_hz, last_measurement.
 Deterministic output (mock rule 4): measure_channel_power() returns
 `channel_power_dbm` (default -30.0 dBm).
 
-Triggered-capture testing: pass `triggered_values_dbm` to control what
-fetch_triggered_capture() reports — e.g. fewer values than expected_points
-lets the caller exercise TriggerCountMismatch handling.
+Triggered-capture model (C-12, deterministic):
+
+* arm_external_trigger(expected_points) stores the count and sets `armed`.
+* fetch_triggered_capture() clears `armed` and returns a TriggeredCapture
+  with the stored expected_points and:
+    - COMPLETE capture by default: `channel_power_dbm` repeated
+      expected_points times (capture.complete is True), or
+    - exactly `triggered_values_dbm` when provided (constructor arg or
+      assigned later) — give it FEWER values than expected_points to
+      exercise the caller's TriggerCountMismatch path. The mock never
+      raises the mismatch itself; per the ABC, the CALLER compares.
+* Fault injection covers both methods, e.g.
+  faults={"fetch_triggered_capture": TriggerCountMismatch("...")} or
+  faults={"arm_external_trigger": InstrumentError("...")}.
 """
 
 from __future__ import annotations

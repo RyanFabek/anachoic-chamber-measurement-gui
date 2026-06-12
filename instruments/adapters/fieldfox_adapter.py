@@ -5,10 +5,13 @@ fieldfox_data_collection.py driver.
 C-10: the FieldFox has no *OPC on :MMEMory:STORe:DLOG. The fixed post-save
 settle delay lives INSIDE this driver layer and is configured via the bench
 profile `options` (key: "post_save_sleep_s"). It must never be re-created
-anywhere else. The legacy driver reads the delay from the module-level
-POST_SAVE_SLEEP_S constant; this adapter pins that constant to the
-profile-configured value immediately before every stop/save call (the
-delay is consumed inside the legacy blocking methods).
+anywhere else. The delay is INSTANCE-SCOPED: it is handed to the legacy
+driver at construction (FieldFoxChannelScanner(post_save_sleep_s=...)) and
+consumed inside the legacy blocking stop/save methods. The module-level
+POST_SAVE_SLEEP_S constant is only a fallback default for instances built
+without an explicit value; this adapter never mutates it, so two
+concurrently configured FieldFox adapters with different delays cannot
+race on a shared global.
 
 Also owns exception translation and abort-flag checks. Note that the
 stop/save paths deliberately do NOT poll the abort flag mid-delay: once
@@ -63,21 +66,12 @@ class FieldFoxAdapter(ContinuousRecorder):
                 tf = f'"{tf}"'
             driver_kwargs["target_file"] = tf
 
+        # C-10 / instance scoping: the legacy driver holds the delay as an
+        # instance attribute and consumes it inside its blocking stop/save
+        # methods. No module-global pinning happens anywhere.
         self._driver = FieldFoxChannelScanner(
-            ip_addr=ip, timeout_ms=int(timeout_s * 1000), **driver_kwargs)
-
-    # ------------------------------------------------------------------
-    # Internals
-    # ------------------------------------------------------------------
-
-    def _pin_post_save_delay(self) -> None:
-        """Apply the profile-configured settle delay to the legacy driver.
-
-        The legacy stop/save methods sleep on the module-level constant;
-        pinning it here keeps the delay inside the driver layer (C-10)
-        while making it bench-profile-configurable.
-        """
-        _ff.POST_SAVE_SLEEP_S = self.post_save_sleep_s
+            ip_addr=ip, timeout_ms=int(timeout_s * 1000),
+            post_save_sleep_s=self.post_save_sleep_s, **driver_kwargs)
 
     # ------------------------------------------------------------------
     # Instrument lifecycle
@@ -139,7 +133,6 @@ class FieldFoxAdapter(ContinuousRecorder):
                 raise exc
 
     def stop_and_fetch(self) -> str:
-        self._pin_post_save_delay()
         try:
             return self._driver.stop_recording_and_fetch()
         except RuntimeError as exc:
@@ -152,7 +145,6 @@ class FieldFoxAdapter(ContinuousRecorder):
                 raise exc
 
     def stop_and_save(self, filename: str) -> str:
-        self._pin_post_save_delay()
         try:
             return self._driver.stop_recording_to_device(filename)
         except (RuntimeError, ValueError) as exc:
