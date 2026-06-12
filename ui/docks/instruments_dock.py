@@ -273,6 +273,17 @@ class InstrumentsDock(QDockWidget):
     def current_profile(self) -> dict | None:
         return copy.deepcopy(self._profile) if self._profile else None
 
+    def instrument(self, role: str):
+        """The live CONNECTED instance the role's card owns, or None.
+
+        The instance is shared, not transferred: the card keeps ownership
+        of the session lifecycle (Connect/Disconnect buttons). Borrowers
+        (e.g. the Positioner dock) must watch ``role_status_changed`` and
+        drop their reference on disconnect/error.
+        """
+        card = self._cards.get(role)
+        return card.instrument if card is not None else None
+
     def all_mock(self) -> bool:
         """True when every instrument in the profile is mocked (pre-flight
         Override is only permitted then)."""
