@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "chamber/event.schema.json",
-  "title": "Executor event (v1)",
-  "description": "One line of events.jsonl, and identically the payload of the executor's Qt event signal. The executor worker emits these; the UI and the run log are both pure consumers. FROZEN 2026-06-11.",
+  "title": "Executor event (v1.1)",
+  "description": "One line of events.jsonl, and identically the payload of the executor's Qt event signal. The executor worker emits these; the UI and the run log are both pure consumers. FROZEN 2026-06-11; v1.1 re-frozen 2026-06-12 (ADR-001: additive trigger_capture event type for hardware_trigger runs). Consumers MUST ignore event types they do not recognize.",
   "type": "object",
   "required": ["seq", "ts", "type", "payload"],
   "additionalProperties": false,
@@ -24,7 +24,8 @@
         "progress",
         "log",
         "error",
-        "run_summary"
+        "run_summary",
+        "trigger_capture"
       ]
     },
     "payload": { "type": "object" }
@@ -123,6 +124,25 @@
               "role": { "type": "string" },
               "state": { "enum": ["on", "off"] },
               "verified": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "trigger_capture" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["axis", "expected", "received"],
+            "properties": {
+              "axis": { "type": "string", "description": "Logical axis name of the arc." },
+              "expected": { "type": "integer", "minimum": 0 },
+              "received": { "type": "integer", "minimum": 0 },
+              "arc_start_deg": { "type": ["number", "null"] },
+              "arc_stop_deg": { "type": ["number", "null"] },
+              "context": { "enum": ["preflight", "run"], "description": "preflight = the trigger.count test arc; run = a real capture arc." }
             }
           }
         }

@@ -1,6 +1,12 @@
-# Executor state machine and event contract (v1)
+# Executor state machine and event contract (v1.1)
 
-Status: FROZEN 2026-06-11. Owner: lead session. Change protocol: ADR + version bump.
+Status: FROZEN 2026-06-11; v1.1 re-frozen 2026-06-12 (ADR-001).
+Owner: lead session. Change protocol: ADR + version bump.
+
+v1.1 changes: construction/lifecycle API pinned (§ Construction), hardware
+trigger execution specified (§ Hardware-trigger capture), pre-flight
+overrides channel specified (§ Pre-flight). The v1 state machine, event
+rules and threading model are unchanged.
 
 The executor is a single-run state machine running on a worker thread (QThread).
 It consumes one (sequence, bench_profile) pair and emits events conforming to
@@ -67,6 +73,84 @@ Hard rules:
 8. Terminal states never transition except `completed/safe_stopped/failed
    → idle` via operator acknowledgement (UI-level, no instrument I/O).
 
+## Construction and lifecycle API (v1.1, ADR-001)
+
+Pinned so the QueueRunner, RunConfigDialog and tests stop duck-typing
+divergent surfaces:
+
+```python
+RunEngine(
+    instruments: dict[str, Instrument],   # role -> ABC instance, NOT connected
+    sequence: dict,                       # validates against sequence.schema.json
+    bench_profile: dict,                  # validates against bench_profile.schema.json
+    *,
+    runs_dir: Path,                       # PARENT directory (on-disk layout "runs/")
+    operator_note: str = "",
+    queue_item_id: str | None = None,
+    preflight_overrides: list[str] | None = None,  # check_ids; see Pre-flight
+    parent=None,
+)
+```
+
+- `run_id` is generated at construction (run_record pattern; it doubles as
+  the run directory name). The engine creates `runs_dir/<run_id>/` itself
+  and exposes it as `engine.run_dir`. Callers never compose or reassign
+  run directories. (Replaces the v1 `run_dir=` parameter.)
+- Control: `start()` begins the worker; `wait(timeout_s: float | None = None)`
+  blocks until the thread ends or a stable safe-hold (`paused`) is reached;
+  `isRunning() -> bool`. `pause()`, `abort()`, `resume()` set the
+  corresponding events and are callable from any thread.
+- Attributes: `run_id`, `run_dir`, `state`, `pause_event`, `abort_event`,
+  `resume_event`, and the `event_emitted` signal (below).
+- Qt is OPTIONAL: when a Qt binding is importable the engine is a real
+  QThread with a real Signal; otherwise a threading-based stand-in exposes
+  the identical surface (`start/wait/isRunning`, `connect/emit`). Run
+  artifacts and event dicts are byte-identical either way; headless
+  environments are first-class.
+
+## Hardware-trigger capture (v1.1, ADR-001 — implements C-07)
+
+Applies when `sequence.capture_mode == "hardware_trigger"`. Shape is
+enforced by the `sequence.hw_compatible` pre-flight check: the sequence
+contains at least one `flow.angle_loop`; every `flow.angle_loop` body is
+exactly one `measure.channel_power` block (no nested loops, no motion
+blocks, no other measures); `point_analyzer` and `positioner` roles are
+present. Other block types outside the loop execute as in software mode.
+
+Each qualifying `flow.angle_loop` executes as ONE CONTINUOUS ARC instead
+of stop/settle/measure per point:
+
+1. `positioner.configure_position_triggers(axis, start_deg, stop_deg,
+   step_deg)` — programmed, not yet enabled.
+2. `analyzer.arm_external_trigger(expected_points)` where
+   `expected_points = floor((stop-start)/step) + 1`.
+3. Move to `start_deg` (normal move, keep-alive internal). Then
+   `enable_triggers()`.
+4. One `move_absolute(axis, stop_deg, wait=True)` across the arc at the
+   programmed slew velocity. The BNC pulses clock the analyzer.
+5. `disable_triggers()` (always — also on every error/pause/abort path).
+6. `fetch_triggered_capture()` → emit one `trigger_capture` event
+   (`context: "run"`), then one `point_measured` row per angle:
+   `angle_i = start_deg + i*step_deg`, value `values_dbm[i]`. `step_index`
+   continues the global point counter; rows land in `data.csv` as usual.
+
+Hard rules:
+
+- **The arc is atomic (C-09 generalized).** A pause or abort mid-arc stops
+  the axis immediately (`stop_axis`/`abort_motion`), disables triggers,
+  RF-off-verifies, and DISCARDS the partial capture entirely — one
+  `point_discarded` event with the count of discarded samples; nothing
+  reaches `data.csv`. `resume_cursor.step_target` is the ARC START; resume
+  re-runs the whole arc. `loop_indices` for a hardware loop counts arcs,
+  not points.
+- **Count mismatch is fatal.** `received != expected` (or
+  `TriggerCountMismatch` from any layer) routes running → aborting →
+  failed with `abort_info.reason = "instrument_error"`; the `error` event
+  carries expected/received. No automatic retry in v1.1; the operator
+  re-runs. (Retry policy is a v1.2 candidate.)
+- `flow.freq_loop` MAY wrap hardware angle loops (retune between arcs);
+  it never sits inside one.
+
 ## Threading and signals
 
 - Executor runs in a `QThread`; all instrument calls happen there.
@@ -91,7 +175,29 @@ Hard rules:
 | `positioner.limits` | positioner | every commanded angle within axis limits |
 | `positioner.velocity` | positioner | slew ≤ axis max velocity |
 | `sequence.rf_paired` | always | every `source.rf_on` has a downstream `source.rf_off` |
+| `sequence.hw_compatible` | capture_mode = hardware_trigger | v1.1: sequence shape valid for triggered capture (see § Hardware-trigger capture) |
 | `trigger.count` | capture_mode = hardware_trigger | test arc pulse count == expected (`TriggerCountMismatch` otherwise) |
 
-Overrides are permitted only when every instrument in the profile has
-`mock=true`, and are recorded in `preflight.overrides`.
+`trigger.count` (v1.1): the check arms the analyzer for a SHORT test arc —
+`min(3, expected_points)` increments of the first hardware angle loop,
+within axis limits — runs it with triggers enabled, compares counts, then
+returns the axis to the arc start. It emits a `trigger_capture` event with
+`context: "preflight"`. This is the one pre-flight check that moves.
+
+### Overrides (v1.1, ADR-001)
+
+Overrides are supplied at construction (`preflight_overrides`, a list of
+check_ids) — there is no mid-preflight operator channel.
+
+- Permitted ONLY when every instrument in the profile has `mock=true`.
+  Supplying overrides with any non-mock instrument fails pre-flight
+  outright (a `preflight.policy` check result with the offending roles in
+  `detail`) — loud, never silently ignored.
+- An overridden check still RUNS; its result is recorded as
+  `"overridden"` (run_record enum) with the real outcome in `detail`, and
+  it does not count against `preflight.passed`.
+- Applied overrides are listed in `run_record.preflight.overrides`.
+- Override check_ids that match no registry entry fail pre-flight
+  (typo protection).
+- The QueueRunner does not pass overrides in v1.1 (queue items carry
+  none); overrides are a direct-run / RunConfigDialog facility.

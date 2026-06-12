@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "chamber/bench_profile.schema.json",
-  "title": "Bench profile (v1)",
-  "description": "Maps abstract instrument roles to concrete drivers and addresses. The executor resolves roles only; it never sees driver names. FROZEN 2026-06-11.",
+  "title": "Bench profile (v1.1)",
+  "description": "Maps abstract instrument roles to concrete drivers and addresses. The executor resolves roles only; it never sees driver names. FROZEN 2026-06-11; v1.1 re-frozen 2026-06-12 (ADR-001: first-class positioner limit and safety-threshold fields, previously smuggled via options).",
   "type": "object",
   "required": [
     "schema_version",
@@ -39,7 +39,7 @@
           "$ref": "#/$defs/positioner_instrument"
         },
         "safety_logger": {
-          "$ref": "#/$defs/instrument"
+          "$ref": "#/$defs/safety_logger_instrument"
         }
       }
     }
@@ -112,12 +112,52 @@
             "minimum": 1,
             "maximum": 12
           }
+        },
+        "axis_limits_deg": {
+          "type": "object",
+          "description": "v1.1 (ADR-001). Logical axis name -> travel limits, consumed by the positioner.limits pre-flight check. Absent axis: executor default +/-200 deg. Supersedes options.axis_limits_deg (deprecated, honored one phase).",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["min", "max"],
+            "additionalProperties": false,
+            "properties": {
+              "min": { "type": "number" },
+              "max": { "type": "number" }
+            }
+          }
+        },
+        "max_slew_deg_per_s": {
+          "type": "object",
+          "description": "v1.1 (ADR-001). Logical axis name -> maximum slew velocity, consumed by the positioner.velocity pre-flight check. Absent axis: executor default 50 deg/s. Supersedes options.max_slew_deg_per_s (deprecated, honored one phase).",
+          "additionalProperties": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
         }
       },
       "required": [
         "driver",
         "mock",
         "axis_map"
+      ],
+      "unevaluatedProperties": false
+    },
+    "safety_logger_instrument": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/instrument_core"
+        }
+      ],
+      "properties": {
+        "ambient_limit_v_per_m": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "v1.1 (ADR-001). Threshold for the rf.ambient pre-flight check; any channel at/above this (or flagged overdriven) fails the check. Absent: executor default 10 V/m. Supersedes options.ambient_limit_v_per_m (deprecated, honored one phase)."
+        }
+      },
+      "required": [
+        "driver",
+        "mock"
       ],
       "unevaluatedProperties": false
     }

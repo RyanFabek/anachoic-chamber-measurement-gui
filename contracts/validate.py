@@ -22,7 +22,7 @@ SCHEMA_DIR = HERE / "schemas"
 EXAMPLE_DIR = HERE / "examples"
 
 PAIRS = [
-    ("sequence.schema.json", ["sequence.az_cut.json"]),
+    ("sequence.schema.json", ["sequence.az_cut.json", "sequence.az_cut_hw.json"]),
     ("bench_profile.schema.json", ["bench_profile.chamber_a.json"]),
     ("run_record.schema.json", ["run_record.paused.json"]),
     ("queue.schema.json", ["queue.json"]),

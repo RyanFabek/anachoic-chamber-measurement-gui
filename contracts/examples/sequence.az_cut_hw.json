@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "sequence_id": "8a4d3b2f-0c5e-4f9b-c3d2-1e6f7a8b9c0d",
+  "name": "Az cut 915 MHz (hardware trigger)",
+  "revision": 1,
+  "created": "2026-06-12T10:00:00Z",
+  "modified": "2026-06-12T10:00:00Z",
+  "description": "Single azimuth cut as one continuous arc; ELE-IPC BNC pulses clock the analyzer (contracts v1.1, C-12). Loop body is exactly one measure.channel_power per sequence.hw_compatible.",
+  "capture_mode": "hardware_trigger",
+  "blocks": [
+    { "block_id": "h_enable_az", "type": "motion.enable_axis", "params": { "axis": "az" } },
+    { "block_id": "h_slew", "type": "motion.set_slew_velocity", "params": { "axis": "az", "deg_per_s": 10.0 } },
+    { "block_id": "h_src_cw", "type": "source.configure_cw", "params": { "freq_hz": 915000000.0, "power_dbm": -10.0 } },
+    { "block_id": "h_ana_cfg", "type": "analyzer.configure", "params": { "center_hz": 915000000.0, "span_hz": 10000000.0, "rbw_hz": 100000.0, "ch_bw_hz": 200000.0, "ref_level_dbm": 10.0 } },
+    { "block_id": "h_rf_on", "type": "source.rf_on", "params": {} },
+    { "block_id": "h_arc_1", "type": "flow.angle_loop",
+      "params": { "axis": "az", "start_deg": -180.0, "stop_deg": 175.0, "step_deg": 5.0 },
+      "body": [
+        { "block_id": "h_meas_cp", "type": "measure.channel_power", "params": {} }
+      ]
+    },
+    { "block_id": "h_rf_off", "type": "source.rf_off", "params": {} }
+  ]
+}

@@ -1,6 +1,7 @@
-# Chamber measurement system — frozen contracts (v1)
+# Chamber measurement system — frozen contracts (v1.1)
 
 Status: FROZEN 2026-06-11, pre-Phase-1 agent build.
+v1.1 re-frozen 2026-06-12, pre-Phase-3 agent build (ADR-001: C-11..C-14).
 Owner: lead (Opus) session only.
 
 This directory is the single source of truth for every boundary that
@@ -53,6 +54,27 @@ and is re-frozen before the next phase.
   FieldFox datalog model into a per-point API is how the save-delay bugs
   happen. The FieldFox post-save delay lives inside its driver, configured
   via the bench profile `options`.
+- **C-11 (v1.1) Pinned executor construction.** `RunEngine` takes the
+  parent `runs_dir` and creates `runs/<run_id>/` itself (run_id doubles as
+  the directory name); the full constructor/lifecycle surface is pinned in
+  `executor_events.md` § Construction. Callers never compose run
+  directories or duck-type the engine.
+- **C-12 (v1.1) Hardware-trigger arcs are atomic.** A hardware-trigger
+  angle loop runs as one continuous arc; pause/abort mid-arc discards the
+  partial capture entirely and resume retakes the whole arc (C-09
+  generalized). A trigger count mismatch is fatal (failed), never
+  silently truncated, no automatic retry in v1.1.
+- **C-13 (v1.1) Limits are first-class profile fields.**
+  `axis_limits_deg`, `max_slew_deg_per_s` (positioner) and
+  `ambient_limit_v_per_m` (safety_logger) live in the bench profile
+  schema, not in free-form `options`. The `options` spellings are
+  deprecated and honored for one phase. Executor defaults when absent:
+  ±200 deg, 50 deg/s, 10 V/m.
+- **C-14 (v1.1) Overrides are constructor-supplied and loud.** Pre-flight
+  overrides arrive via `preflight_overrides` at engine construction,
+  mock-only by policy; overridden checks still run and are recorded as
+  `overridden`. Overrides with hardware instruments fail pre-flight
+  outright.
 
 ## Block parameter reference
 

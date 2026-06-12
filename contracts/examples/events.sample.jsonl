@@ -9,3 +9,4 @@
 {"seq": 8, "ts": "2026-06-11T14:07:22Z", "type": "rf_state", "payload": {"role": "signal_source", "state": "off", "verified": true}}
 {"seq": 9, "ts": "2026-06-11T14:07:22Z", "type": "point_discarded", "payload": {"block_id": "b_meas_cp", "step_index": 13}}
 {"seq": 10, "ts": "2026-06-11T14:07:23Z", "type": "state_changed", "payload": {"from": "pausing", "to": "paused", "reason": "safe hold reached"}}
+{"seq": 11, "ts": "2026-06-12T10:05:00Z", "type": "trigger_capture", "payload": {"axis": "az", "expected": 72, "received": 72, "arc_start_deg": -180.0, "arc_stop_deg": 175.0, "context": "run"}}

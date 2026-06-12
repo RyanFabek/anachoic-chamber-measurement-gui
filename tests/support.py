@@ -84,6 +84,7 @@ EVENT_TYPES = {
     "state_changed", "preflight_check", "block_started", "block_finished",
     "step_started", "point_measured", "point_discarded", "rf_state",
     "motion", "keepalive", "progress", "log", "error", "run_summary",
+    "trigger_capture",  # v1.1 (ADR-001): hardware_trigger capture report
 }
 
 # sequence.schema.json block "type" enum.

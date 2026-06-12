@@ -5,7 +5,7 @@
   "instruments": {
     "signal_source": { "driver": "smu200a", "mock": false, "ip": "192.168.2.75", "port": 5025, "timeout_s": 10.0 },
     "point_analyzer": { "driver": "fpl1000", "mock": false, "ip": "192.168.2.76", "port": 5025, "timeout_s": 10.0 },
-    "positioner": { "driver": "ele_ipc", "mock": false, "ip": "192.168.10.130", "port": 850, "timeout_s": 5.0, "axis_map": { "az": 1, "el": 2 } },
-    "safety_logger": { "driver": "srm3006", "mock": true, "serial_port": "COM15" }
+    "positioner": { "driver": "ele_ipc", "mock": false, "ip": "192.168.10.130", "port": 850, "timeout_s": 5.0, "axis_map": { "az": 1, "el": 2 }, "axis_limits_deg": { "az": { "min": -200.0, "max": 200.0 }, "el": { "min": -45.0, "max": 90.0 } }, "max_slew_deg_per_s": { "az": 30.0, "el": 15.0 } },
+    "safety_logger": { "driver": "srm3006", "mock": true, "serial_port": "COM15", "ambient_limit_v_per_m": 10.0 }
   }
 }
