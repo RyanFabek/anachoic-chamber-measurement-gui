@@ -8,6 +8,7 @@ from __future__ import annotations
 import pyqtgraph as pg
 from PyQt6.QtWidgets import QWidget
 
+from ui import theme
 from ui.docks.plot_dock import PlotDock
 
 
@@ -20,13 +21,14 @@ class RectPlotDock(PlotDock):
         self._angles: list[float] = []
         self._values: list[float] = []
 
-        self._plot = pg.PlotWidget()
+        self._plot = pg.PlotWidget(background=theme.BG_PANEL)
         self._plot.setLabel("bottom", "Angle", units="°")
         self._plot.setLabel("left", "Level", units="dBm")
         self._plot.showGrid(x=True, y=True, alpha=0.3)
-        self._curve = self._plot.plot([], [], pen=pg.mkPen("#19be6b", width=2),
+        self._curve = self._plot.plot([], [],
+                                      pen=pg.mkPen(theme.OK, width=2),
                                       symbol="o", symbolSize=4,
-                                      symbolBrush="#19be6b")
+                                      symbolBrush=theme.OK)
         self.setWidget(self._plot)
 
     # ------------------------------------------------------------------

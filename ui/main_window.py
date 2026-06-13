@@ -25,12 +25,13 @@ from PyQt6.QtWidgets import (QLabel, QMainWindow, QMenu, QMessageBox,
                              QProgressBar, QSizePolicy, QToolBar,
                              QToolButton, QWidget)
 
-from ui import paths
+from ui import paths, theme
 from ui.dialogs.pause_dialog import PauseDialog
 from ui.dialogs.preflight_dialog import PreflightDialog
 from ui.dialogs.run_config_dialog import RunConfigDialog
 from ui.docks.instruments_dock import InstrumentsDock
 from ui.docks.log_dock import LogDock
+from ui.docks.positioner_dock import PositionerDock
 from ui.docks.queue_dock import QueueDock
 from ui.docks.results_dock import ResultsDock
 from ui.docks.run_dock import RunDock
@@ -47,10 +48,20 @@ _ROLES = ("signal_source", "point_analyzer", "continuous_recorder",
           "positioner", "safety_logger")
 
 _PILL_STYLE = {
-    "disconnected": "background:#4a4a4a; color:#cccccc;",
-    "connected": "background:#19be6b; color:white;",
-    "error": "background:#ed4014; color:white;",
-    "rf_on": "background:#ed4014; color:white; font-weight:bold;",
+    "disconnected": f"background:{theme.BG_RAISED}; color:{theme.TEXT_MUTED};",
+    "connected": f"background:{theme.OK}; color:{theme.TEXT_BRIGHT};",
+    "error": f"background:{theme.DANGER}; color:{theme.TEXT_BRIGHT};",
+    "rf_on": (f"background:{theme.DANGER}; color:{theme.TEXT_BRIGHT}; "
+              "font-weight:bold;"),
+}
+
+#: transport-bar state label color per executor state (default: TEXT)
+_STATE_COLOR = {
+    "running": theme.ACCENT,
+    "paused": theme.WARN,
+    "failed": theme.DANGER,
+    "aborting": theme.DANGER,
+    "completed": theme.OK,
 }
 
 
@@ -80,6 +91,7 @@ class MainWindow(QMainWindow):
         sequences = self._app_data / "sequences"
         runs = self._app_data / "runs"
         self.instruments_dock = InstrumentsDock(profiles)
+        self.positioner_dock = PositionerDock(self.instruments_dock)
         self.sequence_dock = SequenceDock(sequences)
         self.run_dock = RunDock()
         self.results_dock = ResultsDock(runs)
@@ -94,10 +106,10 @@ class MainWindow(QMainWindow):
                                         runs_dir=runs)
         self.queue_dock = QueueDock(self.queue_runner)
 
-        self._docks = (self.instruments_dock, self.sequence_dock,
-                       self.run_dock, self.results_dock, self.queue_dock,
-                       self.log_dock, self.polar_dock, self.rect_dock,
-                       self.heatmap_dock)
+        self._docks = (self.instruments_dock, self.positioner_dock,
+                       self.sequence_dock, self.run_dock, self.results_dock,
+                       self.queue_dock, self.log_dock, self.polar_dock,
+                       self.rect_dock, self.heatmap_dock)
         for dock in self._docks:
             dock.setFeatures(
                 dock.features()
@@ -107,6 +119,8 @@ class MainWindow(QMainWindow):
 
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea,
                            self.instruments_dock)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea,
+                           self.positioner_dock)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea,
                            self.queue_dock)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
@@ -186,9 +200,7 @@ class MainWindow(QMainWindow):
 
         self._abort_btn = QToolButton()
         self._abort_btn.setText("ABORT")
-        self._abort_btn.setStyleSheet(
-            "QToolButton { background: #ed4014; color: white; "
-            "font-weight: bold; padding: 4px 14px; }")
+        self._abort_btn.setProperty("variant", "danger")  # QSS drives style
         self._abort_btn.setToolTip("Hard stop, ≤2 s to safe")
         self._abort_btn.clicked.connect(self._on_abort_clicked)
         self._abort_btn.setEnabled(False)
@@ -205,8 +217,7 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, bar)
 
         self._state_label = QLabel("idle")
-        self._state_label.setStyleSheet(
-            "font-weight: bold; padding: 0 12px;")
+        self._style_state_label("idle")
         bar.addWidget(self._state_label)
 
         self._progress = QProgressBar()
@@ -217,9 +228,16 @@ class MainWindow(QMainWindow):
         bar.addWidget(self._progress)
 
         self._eta_label = QLabel("ETA --:--")
-        self._eta_label.setStyleSheet("padding: 0 12px;")
+        self._eta_label.setStyleSheet(
+            f"color: {theme.TEXT_MUTED}; padding: 0 12px;")
         bar.addWidget(self._eta_label)
         self._transport_bar = bar
+
+    def _style_state_label(self, state: str) -> None:
+        """Color the transport-bar state label per executor state."""
+        color = _STATE_COLOR.get(state, theme.TEXT)
+        self._state_label.setStyleSheet(
+            f"color: {color}; font-weight: bold; padding: 0 12px;")
 
     def createPopupMenu(self) -> QMenu:  # noqa: N802 (Qt override)
         """Dock context menu: dock toggles only. The toolbar and transport
@@ -283,6 +301,12 @@ class MainWindow(QMainWindow):
 
     def _on_abort_clicked(self) -> None:
         # No confirmation dialog: abort must never wait on the operator.
+        # An operator abort also halts the queue after the current item —
+        # otherwise on_failure="skip" would auto-start the NEXT item's
+        # motion seconds after STOP ALL/ABORT (policy must never override
+        # the operator's stop).
+        if self.queue_runner.is_active():
+            self.queue_runner.stop()
         if self._executor is not None:
             self._executor.abort_event.set()
 
@@ -293,6 +317,8 @@ class MainWindow(QMainWindow):
     def _wire_router(self) -> None:
         router = self.router
         self.run_dock.attach_router(router)
+        self.positioner_dock.attach_router(router)
+        self.positioner_dock.abort_requested.connect(self._on_abort_clicked)
         self.log_dock.attach_router(router)
         self.results_dock.attach_router(router)
         for plot in (self.polar_dock, self.rect_dock, self.heatmap_dock):
@@ -307,6 +333,7 @@ class MainWindow(QMainWindow):
         payload = event.get("payload", {})
         to_state = payload.get("to", "?")
         self._state_label.setText(to_state)
+        self._style_state_label(to_state)
         if to_state == "preflight":
             self._open_preflight_dialog()
         elif to_state == "ready" and self._preflight_dialog is not None:
@@ -585,20 +612,22 @@ class MainWindow(QMainWindow):
             # sequence + instruments prominent, plots hidden
             for dock in (self.polar_dock, self.rect_dock,
                          self.heatmap_dock, self.run_dock,
-                         self.results_dock):
+                         self.results_dock, self.positioner_dock):
                 dock.setVisible(False)
             self.instruments_dock.raise_()
             self.sequence_dock.raise_()
         elif name == "Running":
-            # run dock + plots prominent, sequence collapsed
+            # run dock + plots prominent, sequence collapsed; manual
+            # positioner controls stay at hand (run-gated to read-only)
             for dock in (self.sequence_dock, self.results_dock):
                 dock.setVisible(False)
             self.run_dock.raise_()
             self.polar_dock.raise_()
+            self.positioner_dock.raise_()
         elif name == "Review":
             # results + plots prominent, queue hidden
             for dock in (self.queue_dock, self.sequence_dock,
-                         self.run_dock):
+                         self.run_dock, self.positioner_dock):
                 dock.setVisible(False)
             self.results_dock.raise_()
             self.rect_dock.raise_()
@@ -607,6 +636,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt override)
         self.perspectives.save_current()
+        # Stop (join) the positioner dock's I/O worker BEFORE the sessions
+        # it borrows are torn down by disconnect_all().
+        self.positioner_dock.shutdown()
         self.instruments_dock.disconnect_all()
         super().closeEvent(event)
 
@@ -617,6 +649,7 @@ def main() -> int:
     from PyQt6.QtWidgets import QApplication
     paths.ensure_layout()
     app = QApplication(sys.argv)
+    theme.apply_theme(app)
     window = MainWindow()
     window.resize(1400, 900)
     window.show()

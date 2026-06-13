@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDockWidget, QFrame,
                              QHBoxLayout, QLabel, QPushButton, QScrollArea,
                              QVBoxLayout, QWidget)
 
+from ui import theme
 from ui.schemas import validation_errors
 
 #: driver key -> quirks footer text builder(options dict)
@@ -45,15 +46,18 @@ _QUIRKS = {
 }
 
 _STATUS_STYLE = {
-    "disconnected": "color: #808080;",
-    "connected": "color: #19be6b; font-weight: bold;",
-    "error": "color: #ed4014; font-weight: bold;",
+    "disconnected": f"color: {theme.TEXT_MUTED};",
+    "connected": f"color: {theme.OK}; font-weight: bold;",
+    "error": f"color: {theme.DANGER}; font-weight: bold;",
 }
 
 
 class _InstrumentCard(QFrame):
     status_changed = pyqtSignal(str, str)   # role, status
     mock_toggled = pyqtSignal(str, bool)    # role, mock
+    #: emitted BEFORE the session is torn down so borrowers (positioner
+    #: dock) can quiesce their I/O worker while the session is still valid
+    about_to_disconnect = pyqtSignal(str)   # role
 
     def __init__(self, role: str, config: dict, factory,
                  parent: QWidget | None = None) -> None:
@@ -86,7 +90,7 @@ class _InstrumentCard(QFrame):
             footer = QLabel(quirk(dict(config.get("options") or {})))
             footer.setWordWrap(True)
             footer.setStyleSheet(
-                "color: #c98a1b; font-size: 11px; font-style: italic;")
+                f"color: {theme.WARN}; font-size: 11px; font-style: italic;")
             layout.addWidget(footer)
 
         buttons = QHBoxLayout()
@@ -145,6 +149,12 @@ class _InstrumentCard(QFrame):
 
     def _on_disconnect(self) -> None:
         if self._instrument is not None:
+            # Quiesce borrowers FIRST: a borrower's worker thread may be
+            # mid blocking I/O on this very session; closing it under
+            # that I/O is the forbidden concurrent-session pattern. The
+            # pre-teardown signal lets them abort + drain + join while
+            # the session is still valid.
+            self.about_to_disconnect.emit(self._role)
             self._instrument.disconnect()  # contract: must not raise
             self._instrument = None
         self._idn_label.setText("identity: —")
@@ -156,6 +166,10 @@ class InstrumentsDock(QDockWidget):
 
     profile_changed = pyqtSignal(dict)            # full profile snapshot
     role_status_changed = pyqtSignal(str, str)    # role, status (for pills)
+    #: pre-teardown notification: the role's session is ABOUT to be
+    #: closed (still valid when this fires) — borrowers must stop their
+    #: I/O workers synchronously in this signal before returning
+    role_disconnecting = pyqtSignal(str)          # role
 
     def __init__(self, profiles_dir: Path,
                  instrument_factory=None,
@@ -241,10 +255,14 @@ class InstrumentsDock(QDockWidget):
         self._cards.clear()
         self._profile = profile
         if profile is None:
+            # Tell dependents (positioner dock axis rows) that there is no
+            # profile any more — otherwise they keep showing stale state.
+            self.profile_changed.emit({})
             return
         for role, config in profile.get("instruments", {}).items():
             card = _InstrumentCard(role, config, self._factory)
             card.status_changed.connect(self.role_status_changed)
+            card.about_to_disconnect.connect(self.role_disconnecting)
             card.mock_toggled.connect(self._on_card_mock_toggled)
             self._cards_layout.insertWidget(
                 self._cards_layout.count() - 1, card)
@@ -272,6 +290,18 @@ class InstrumentsDock(QDockWidget):
 
     def current_profile(self) -> dict | None:
         return copy.deepcopy(self._profile) if self._profile else None
+
+    def instrument(self, role: str):
+        """The live CONNECTED instance the role's card owns, or None.
+
+        The instance is shared, not transferred: the card keeps ownership
+        of the session lifecycle (Connect/Disconnect buttons). Borrowers
+        (e.g. the Positioner dock) must quiesce any I/O worker on
+        ``role_disconnecting`` (fired BEFORE the session is closed) and
+        drop their reference on ``role_status_changed`` disconnect/error.
+        """
+        card = self._cards.get(role)
+        return card.instrument if card is not None else None
 
     def all_mock(self) -> bool:
         """True when every instrument in the profile is mocked (pre-flight

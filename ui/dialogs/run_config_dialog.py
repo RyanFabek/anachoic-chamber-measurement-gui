@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                              QFormLayout, QGroupBox, QLabel, QPlainTextEdit,
                              QVBoxLayout, QWidget)
 
+from ui import theme
 from ui.schemas import validation_errors
 
 #: The pre-flight check registry (executor_events.md § Pre-flight registry).
@@ -69,7 +70,7 @@ class RunConfigDialog(QDialog):
         self._update_override_gate()
 
         self._warning = QLabel("")
-        self._warning.setStyleSheet("color: #ed4014;")
+        self._warning.setStyleSheet(f"color: {theme.DANGER};")
         form.addRow(self._warning)
 
         buttons = QDialogButtonBox(

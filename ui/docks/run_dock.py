@@ -13,6 +13,7 @@ from __future__ import annotations
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import (QDockWidget, QFormLayout, QLabel, QWidget)
 
+from ui import theme
 from ui.units import format_deg
 
 _KEEPALIVE_STALE_MS = 3000
@@ -101,12 +102,14 @@ class RunDock(QDockWidget):
             (" (verified)" if verified else " (UNVERIFIED)")
         self._rf.setText(text)
         if state == "ON":
-            self._rf.setStyleSheet("color: #ed4014; font-weight: bold;")
+            self._rf.setStyleSheet(
+                f"color: {theme.DANGER}; font-weight: bold;")
         elif verified:
-            self._rf.setStyleSheet("color: #19be6b;")
+            self._rf.setStyleSheet(f"color: {theme.OK};")
         else:
             self._rf.setStyleSheet(
-                "color: #ed4014; font-weight: bold; background: #fff0f0;")
+                f"color: {theme.DANGER}; font-weight: bold; "
+                f"background: {theme.DANGER_TINT};")
 
     def _on_motion(self, event: dict) -> None:
         payload = event.get("payload", {})
@@ -125,18 +128,19 @@ class RunDock(QDockWidget):
 
     def _on_keepalive(self, event: dict) -> None:
         self._keepalive.setText("● alive")
-        self._keepalive.setStyleSheet("color: #19be6b; font-weight: bold;")
+        self._keepalive.setStyleSheet(
+            f"color: {theme.OK}; font-weight: bold;")
         self._stale_timer.start()
 
     def _on_keepalive_stale(self) -> None:
         if self._motion_active:
             self._keepalive.setText("● STALE (>3 s without keep-alive)")
             self._keepalive.setStyleSheet(
-                "color: #ed4014; font-weight: bold;")
+                f"color: {theme.DANGER}; font-weight: bold;")
 
     def _set_keepalive_idle(self) -> None:
         self._keepalive.setText("● no motion")
-        self._keepalive.setStyleSheet("color: #808080;")
+        self._keepalive.setStyleSheet(f"color: {theme.TEXT_MUTED};")
 
     def _on_point_discarded(self, event: dict) -> None:
         self._discard_count += 1

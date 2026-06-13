@@ -15,6 +15,7 @@ import math
 import pyqtgraph as pg
 from PyQt6.QtWidgets import QGraphicsEllipseItem, QWidget
 
+from ui import theme
 from ui.docks.plot_dock import PlotDock
 from ui.units import format_dbm
 
@@ -31,14 +32,15 @@ class PolarPlotDock(PlotDock):
         self._angles: list[float] = []
         self._values: list[float] = []
 
-        self._plot = pg.PlotWidget()
+        self._plot = pg.PlotWidget(background=theme.BG_PANEL)
         self._plot.setAspectLocked(True)
         self._plot.hideAxis("left")
         self._plot.hideAxis("bottom")
         self._draw_grid()
-        self._curve = self._plot.plot([], [], pen=pg.mkPen("#2d8cf0", width=2),
+        self._curve = self._plot.plot([], [],
+                                      pen=pg.mkPen(theme.ACCENT, width=2),
                                       symbol="o", symbolSize=4,
-                                      symbolBrush="#2d8cf0")
+                                      symbolBrush=theme.ACCENT)
         self.setWidget(self._plot)
 
     # ------------------------------------------------------------------
@@ -48,7 +50,7 @@ class PolarPlotDock(PlotDock):
 
     def _draw_grid(self) -> None:
         max_r = self._radius(0.0)  # rings up to 0 dBm
-        pen = pg.mkPen(120, 120, 120, 80)
+        pen = pg.mkPen(theme.BORDER)
         level = _FLOOR_DBM
         while level <= 0.0:
             r = self._radius(level)
@@ -56,7 +58,8 @@ class PolarPlotDock(PlotDock):
                 circle = QGraphicsEllipseItem(-r, -r, 2 * r, 2 * r)
                 circle.setPen(pen)
                 self._plot.addItem(circle)
-                label = pg.TextItem(format_dbm(level), color=(150, 150, 150))
+                label = pg.TextItem(format_dbm(level),
+                                    color=theme.TEXT_MUTED)
                 label.setPos(0, r)
                 self._plot.addItem(label)
             level += _RING_STEP_DB

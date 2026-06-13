@@ -17,6 +17,8 @@ class LogDock(QDockWidget):
         super().__init__("Log", parent)
         self.setObjectName("log_dock")
         self._view = QPlainTextEdit()
+        # ui.theme QSS targets QPlainTextEdit#log_view (monospace, darker bg)
+        self._view.setObjectName("log_view")
         self._view.setReadOnly(True)
         self._view.setMaximumBlockCount(_MAX_LINES)
         font = QFont("monospace")
