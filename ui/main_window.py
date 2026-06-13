@@ -301,6 +301,12 @@ class MainWindow(QMainWindow):
 
     def _on_abort_clicked(self) -> None:
         # No confirmation dialog: abort must never wait on the operator.
+        # An operator abort also halts the queue after the current item —
+        # otherwise on_failure="skip" would auto-start the NEXT item's
+        # motion seconds after STOP ALL/ABORT (policy must never override
+        # the operator's stop).
+        if self.queue_runner.is_active():
+            self.queue_runner.stop()
         if self._executor is not None:
             self._executor.abort_event.set()
 

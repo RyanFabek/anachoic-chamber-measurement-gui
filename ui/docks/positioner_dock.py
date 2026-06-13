@@ -3,15 +3,20 @@ positioner_dock.py — manual positioner control (jog / absolute moves).
 
 Axis rows are rebuilt from the bench profile's
 ``instruments.positioner.axis_map`` (InstrumentsDock.profile_changed);
-limits come from ``axis_limits_deg`` when present, else ±200°. Units are
-degrees end to end — spinbox and jog values feed the driver unconverted
-(C-01).
+limits resolve from first-class ``axis_limits_deg``, falling back to the
+deprecated ``options.axis_limits_deg`` spelling and the legacy
+``[min, max]`` pair form (C-13 — mirrors the executor's preflight, which
+the UI may not import), else ±200°. Units are degrees end to end —
+spinbox and jog values feed the driver unconverted (C-01).
 
 THREADING (the load-bearing part):
 
 * The dock NEVER creates its own session — it borrows the live instance
-  the InstrumentsDock card owns (``InstrumentsDock.instrument(role)``),
-  started/stopped on ``role_status_changed``.
+  the InstrumentsDock card owns (``InstrumentsDock.instrument(role)``).
+  The worker is QUIESCED on ``role_disconnecting`` (fired by the card
+  BEFORE it closes the session: abort_motion + drain + join, so no
+  worker I/O is in flight when disconnect() runs), and started on
+  ``role_status_changed`` "connected".
 * ALL blocking driver I/O runs on one ``threading.Thread`` command loop
   fed by a ``queue.Queue``. ``move_absolute(wait=True)`` services the
   ELE-IPC ≤3 s keep-alive INTERNALLY (C-06), so it must run off the GUI
@@ -19,6 +24,11 @@ THREADING (the load-bearing part):
   single serialized queue. The one contractual exception is
   ``abort_motion()`` (thread-safe, non-blocking), which STOP ALL calls
   directly from the GUI thread, after draining the pending queue.
+* Every queued command is stamped with a GENERATION number; STOP ALL,
+  run-lock and worker teardown bump it. The worker refuses to start a
+  "move" from a stale generation (closing the dequeue race a drain alone
+  cannot), and bridge handlers drop emissions from stale generations
+  (zombie worker / dying-session noise never reaches the widgets).
 * The worker reports back only through ``_WorkerBridge`` pyqtSignals
   (cross-thread emission is queued by Qt); it never touches widgets.
 * ``MotionTimeout`` / ``AbortRequested`` from a move become per-axis
@@ -27,8 +37,12 @@ THREADING (the load-bearing part):
 RUN GATING: while the executor is in any non-terminal active state
 (router ``state_changed``), manual controls lock, polling stops and the
 readouts follow router ``motion`` events (logical axis names) instead.
-STOP ALL stays armed as a safety control; during a run it defers to the
-run's own abort path via ``abort_requested`` (MainWindow._on_abort_clicked).
+Entering the locked state also QUIESCES outstanding manual I/O (drain +
+abort_motion + generation bump) — the run owns the bench, so a manual
+move started just before Start Run must not keep driving the axes.
+STOP ALL stays armed as a safety control; during a run it quiesces any
+leftover manual command, then defers to the run's own abort path via
+``abort_requested`` (MainWindow._on_abort_clicked).
 """
 
 from __future__ import annotations
@@ -57,13 +71,38 @@ _POLL_INTERVAL_MS = 500
 _JOIN_TIMEOUT_S = 2.0
 
 
+def _limits_for_axis(config: dict, axis: str) -> tuple[float, float]:
+    """(min, max) travel limits for a logical axis.
+
+    Mirrors ``executor/preflight._limits_for_axis`` (the UI cannot import
+    executor code): first-class ``axis_limits_deg`` wins, then the
+    deprecated ``options.axis_limits_deg`` spelling (honored one phase,
+    C-13); each entry may be a ``{"min", "max"}`` dict or a legacy
+    ``[min, max]`` pair. Manual moves bypass the executor's preflight, so
+    this clamp is the ONLY limit enforcement on the manual path.
+    """
+    entry = (config.get("axis_limits_deg") or {}).get(axis)
+    if entry is None:
+        entry = ((config.get("options") or {}).get("axis_limits_deg")
+                 or {}).get(axis)
+    if entry is None:
+        return (-_DEFAULT_LIMIT_DEG, _DEFAULT_LIMIT_DEG)
+    if isinstance(entry, dict):
+        return (float(entry.get("min", -_DEFAULT_LIMIT_DEG)),
+                float(entry.get("max", _DEFAULT_LIMIT_DEG)))
+    lo, hi = entry  # legacy [min, max] pair
+    return float(lo), float(hi)
+
+
 class _WorkerBridge(QObject):
     """Worker-thread -> GUI-thread reporting. Emitted from the worker;
-    Qt queues the delivery into the GUI thread (auto connection)."""
+    Qt queues the delivery into the GUI thread (auto connection). Every
+    signal carries the command GENERATION it was produced under; handlers
+    drop stale generations (zombie worker / post-STOP-ALL noise)."""
 
-    position_changed = pyqtSignal(str, float)   # logical axis, degrees
-    axis_status = pyqtSignal(str, str)          # logical axis, status text
-    worker_error = pyqtSignal(str)
+    position_changed = pyqtSignal(int, str, float)  # gen, axis, degrees
+    axis_status = pyqtSignal(int, str, str)         # gen, axis, status text
+    worker_error = pyqtSignal(int, str)             # gen, message
 
 
 class _AxisRow(QFrame):
@@ -221,6 +260,10 @@ class PositionerDock(QDockWidget):
         self._worker_thread: threading.Thread | None = None
         self._outstanding = 0           # queued-but-unfinished commands
         self._pending_lock = threading.Lock()
+        #: command generation: bumped (under _pending_lock) by STOP ALL,
+        #: run-lock and worker teardown. Commands are stamped at enqueue;
+        #: the worker discards stale "move"s, handlers drop stale signals.
+        self._generation = 0
         self._run_active = False
 
         self._bridge = _WorkerBridge(self)
@@ -277,6 +320,11 @@ class PositionerDock(QDockWidget):
         # ---- wiring --------------------------------------------------------
         instruments_dock.profile_changed.connect(self._on_profile_changed)
         instruments_dock.role_status_changed.connect(self._on_role_status)
+        # Pre-teardown quiesce: the card announces a disconnect BEFORE it
+        # closes the session, so the worker is aborted/drained/joined
+        # while the session is still valid (never close-under-I/O).
+        instruments_dock.role_disconnecting.connect(
+            self._on_role_disconnecting)
 
         # The InstrumentsDock may have loaded a profile (and even connected)
         # before this dock existed — catch up now.
@@ -305,12 +353,9 @@ class PositionerDock(QDockWidget):
         if not config:
             return None
         axis_map = config.get("axis_map") or {}
-        limits = config.get("axis_limits_deg") or {}
-        return (
-            tuple(sorted((str(k), int(v)) for k, v in axis_map.items())),
-            tuple(sorted((str(k), (float(v.get("min", -_DEFAULT_LIMIT_DEG)),
-                                   float(v.get("max", _DEFAULT_LIMIT_DEG))))
-                         for k, v in limits.items())))
+        return tuple(sorted(
+            (str(k), int(v), _limits_for_axis(config, str(k)))
+            for k, v in axis_map.items()))
 
     def _rebuild_rows(self, config: dict | None) -> None:
         for row in self._rows.values():
@@ -320,12 +365,9 @@ class PositionerDock(QDockWidget):
         self._axes = []
 
         axis_map = (config or {}).get("axis_map") or {}
-        limits = (config or {}).get("axis_limits_deg") or {}
         for logical in sorted(axis_map):
             slot = int(axis_map[logical])
-            lim = limits.get(logical) or {}
-            lo = float(lim.get("min", -_DEFAULT_LIMIT_DEG))
-            hi = float(lim.get("max", _DEFAULT_LIMIT_DEG))
+            lo, hi = _limits_for_axis(config or {}, logical)
             row = _AxisRow(logical, slot, lo, hi)
             row.move_requested.connect(self._on_row_move)
             row.enable_requested.connect(self._on_row_enable)
@@ -345,6 +387,13 @@ class PositionerDock(QDockWidget):
     # Connection lifecycle (borrowed session — never our own)
     # ==================================================================
 
+    def _on_role_disconnecting(self, role: str) -> None:
+        """Pre-teardown quiesce: the card is ABOUT to close the session
+        (it is still valid here). Abort + drain + join the worker so no
+        I/O is in flight when disconnect() runs on the GUI thread."""
+        if role == "positioner":
+            self._stop_worker()
+
     def _on_role_status(self, role: str, status: str) -> None:
         if role != "positioner":
             return
@@ -353,6 +402,9 @@ class PositionerDock(QDockWidget):
             if instrument is not None:
                 self._start_worker(instrument)
         else:
+            # Routine disconnect: clear any stale error first (a fresh
+            # _stop_worker join-timeout report below stays visible).
+            self._error_label.setVisible(False)
             self._stop_worker()
             for row in self._rows.values():
                 row.set_connected(False)
@@ -381,14 +433,38 @@ class PositionerDock(QDockWidget):
         self._poll_timer.stop()
         thread = self._worker_thread
         cmd_queue = self._cmd_queue
+        instrument = self._instrument
         self._worker_thread = None
         self._cmd_queue = None
         self._instrument = None
+        with self._pending_lock:
+            # Everything stamped so far is now stale: the worker discards
+            # a dequeued-but-unstarted move, handlers drop late emissions
+            # from a zombie that outlives the join timeout.
+            self._generation += 1
         if cmd_queue is not None:
             self._drain(cmd_queue)
             cmd_queue.put(None)         # sentinel
         if thread is not None and thread.is_alive():
+            if instrument is not None:
+                try:
+                    # Contract: any-thread, non-blocking (interfaces.py).
+                    # Unblocks an in-flight move_absolute(wait=True) —
+                    # it raises AbortRequested within the ≤2 s abort
+                    # budget — so the sentinel is actually reached.
+                    instrument.abort_motion()
+                except Exception as exc:  # noqa: BLE001 — surface, go on
+                    self._show_error(
+                        f"abort_motion during teardown failed: "
+                        f"{type(exc).__name__}: {exc}")
             thread.join(timeout=_JOIN_TIMEOUT_S)
+            if thread.is_alive():
+                # Never silently proceed: the borrowed session is about
+                # to be closed under a still-running worker.
+                self._show_error(
+                    "positioner I/O worker failed to stop within "
+                    f"{_JOIN_TIMEOUT_S:g} s — its session may still be "
+                    "in use (late results will be discarded)")
 
     def shutdown(self) -> None:
         """Stop the worker (joined) — call before InstrumentsDock
@@ -406,7 +482,26 @@ class PositionerDock(QDockWidget):
             return
         with self._pending_lock:
             self._outstanding += 1
-        cmd_queue.put(tuple(cmd))
+            gen = self._generation      # stamp at enqueue time
+        cmd_queue.put((gen, tuple(cmd)))
+
+    def _quiesce_manual(self) -> None:
+        """Cancel queued AND in-flight manual commands (STOP ALL / run
+        lock). Order matters: bump the generation FIRST (a move the
+        worker dequeues mid-stop is discarded, not executed), drain the
+        queue, THEN abort_motion() — never abort-then-drain, which lets
+        a queued move start new motion after the stop."""
+        with self._pending_lock:
+            self._generation += 1
+        if self._cmd_queue is not None:
+            self._drain(self._cmd_queue)
+        instrument = self._instrument
+        if instrument is not None:
+            try:
+                instrument.abort_motion()  # contract: any-thread, non-blocking
+            except Exception as exc:    # noqa: BLE001 — surface, never crash
+                self._show_error(
+                    f"abort_motion failed: {type(exc).__name__}: {exc}")
 
     def _drain(self, cmd_queue: queue.Queue) -> None:
         while True:
@@ -444,20 +539,16 @@ class PositionerDock(QDockWidget):
 
     def _on_stop_all(self) -> None:
         if self._run_active:
-            # The run owns the bench: use its abort path (RF off + verified,
-            # full safe-stop accounting), not a bare *ABOR.
+            # Kill any leftover manual command on the borrowed session
+            # first (the run lock only suppresses NEW ones), then defer
+            # to the run's abort path (RF off + verified, full safe-stop
+            # accounting), not a bare *ABOR.
+            self._quiesce_manual()
             self.abort_requested.emit()
             return
-        instrument = self._instrument
-        if instrument is None:
+        if self._instrument is None:
             return
-        try:
-            instrument.abort_motion()   # contract: any-thread, non-blocking
-        except Exception as exc:        # noqa: BLE001 — surface, never crash
-            self._on_worker_error(
-                f"abort_motion failed: {type(exc).__name__}: {exc}")
-        if self._cmd_queue is not None:
-            self._drain(self._cmd_queue)
+        self._quiesce_manual()          # drain first, then abort_motion
         for row in self._rows.values():
             row.set_status("STOP ALL sent (abort_motion)")
 
@@ -467,55 +558,68 @@ class PositionerDock(QDockWidget):
 
     def _worker_loop(self, instrument, cmd_queue: queue.Queue) -> None:
         while True:
-            cmd = cmd_queue.get()
-            if cmd is None:
+            item = cmd_queue.get()
+            if item is None:
                 return
+            gen, cmd = item
             try:
-                self._execute(instrument, cmd)
+                self._execute(instrument, cmd, gen)
             except Exception as exc:    # noqa: BLE001 — report, keep serving
                 self._bridge.worker_error.emit(
-                    f"{type(exc).__name__}: {exc}")
+                    gen, f"{type(exc).__name__}: {exc}")
             finally:
                 with self._pending_lock:
                     self._outstanding -= 1
 
-    def _execute(self, instrument, cmd: tuple) -> None:
+    def _stale(self, gen: int) -> bool:
+        with self._pending_lock:
+            return gen != self._generation
+
+    def _execute(self, instrument, cmd: tuple, gen: int) -> None:
         bridge = self._bridge
         kind = cmd[0]
         if kind == "poll":
             for logical, slot in self._axes:   # plain data, GUI-safe
                 bridge.position_changed.emit(
-                    logical, float(instrument.get_position(slot)))
+                    gen, logical, float(instrument.get_position(slot)))
         elif kind == "enable":
             slot = cmd[1]
             instrument.enable_axis(slot)
-            bridge.axis_status.emit(self._logical_for(slot), "axis enabled")
+            bridge.axis_status.emit(
+                gen, self._logical_for(slot), "axis enabled")
         elif kind == "disable":
             slot = cmd[1]
             instrument.disable_axis(slot)
-            bridge.axis_status.emit(self._logical_for(slot), "axis disabled")
+            bridge.axis_status.emit(
+                gen, self._logical_for(slot), "axis disabled")
         elif kind == "stop":
             slot = cmd[1]
             instrument.stop_axis(slot)
             logical = self._logical_for(slot)
-            bridge.axis_status.emit(logical, "stopped")
+            bridge.axis_status.emit(gen, logical, "stopped")
             bridge.position_changed.emit(
-                logical, float(instrument.get_position(slot)))
+                gen, logical, float(instrument.get_position(slot)))
         elif kind == "move":
+            # Stale-generation check closes the STOP-ALL dequeue race: a
+            # move popped between the GUI thread's drain and here must
+            # NOT start new motion after the operator's stop.
+            if self._stale(gen):
+                return
             slot, target_deg = cmd[1], float(cmd[2])
             logical = self._logical_for(slot)
-            bridge.axis_status.emit(logical, f"moving to {target_deg:.2f}°")
+            bridge.axis_status.emit(
+                gen, logical, f"moving to {target_deg:.2f}°")
             try:
                 # Blocking: services the ELE-IPC keep-alive internally
                 # (C-06); raises rather than silently timing out.
                 instrument.move_absolute(slot, target_deg, wait=True)
             except (MotionTimeout, AbortRequested) as exc:
                 bridge.axis_status.emit(
-                    logical, f"{type(exc).__name__}: {exc}")
+                    gen, logical, f"{type(exc).__name__}: {exc}")
             else:
-                bridge.axis_status.emit(logical, "move complete")
+                bridge.axis_status.emit(gen, logical, "move complete")
             bridge.position_changed.emit(
-                logical, float(instrument.get_position(slot)))
+                gen, logical, float(instrument.get_position(slot)))
 
     def _logical_for(self, slot: int) -> str:
         for logical, axis_slot in self._axes:
@@ -527,24 +631,30 @@ class PositionerDock(QDockWidget):
     # Bridge handlers (GUI thread, queued delivery)
     # ==================================================================
 
-    def _on_position_changed(self, logical: str, deg: float) -> None:
-        if self._run_active:
-            # Queued delivery can lag the run lock: a stale poll result
-            # must not overwrite the executor-driven readout (the run's
-            # motion events are authoritative while it owns the bench).
+    def _on_position_changed(self, gen: int, logical: str,
+                             deg: float) -> None:
+        if gen != self._generation or self._run_active:
+            # Queued delivery can lag the run lock / STOP ALL / teardown:
+            # a stale result must not overwrite the live readout (zombie
+            # workers from a timed-out join land here too).
             return
         row = self._rows.get(logical)
         if row is not None:
             row.set_position(deg)
 
-    def _on_axis_status(self, logical: str, text: str) -> None:
-        if self._run_active:
+    def _on_axis_status(self, gen: int, logical: str, text: str) -> None:
+        if gen != self._generation or self._run_active:
             return
         row = self._rows.get(logical)
         if row is not None:
             row.set_status(text)
 
-    def _on_worker_error(self, text: str) -> None:
+    def _on_worker_error(self, gen: int, text: str) -> None:
+        if gen != self._generation:
+            return  # dying session / zombie noise — not an operator error
+        self._show_error(text)
+
+    def _show_error(self, text: str) -> None:
         self._error_label.setText(text)
         self._error_label.setVisible(True)
 
@@ -572,6 +682,14 @@ class PositionerDock(QDockWidget):
             row.set_locked(active)
         if active:
             self._poll_timer.stop()
+            # The run owns the bench: suppressing results is not enough —
+            # queued/in-flight manual I/O must actually stop, or a manual
+            # move keeps driving the axes the executor is about to
+            # command over its own session.
+            with self._pending_lock:
+                outstanding = self._outstanding
+            if outstanding > 0:
+                self._quiesce_manual()
         elif self._instrument is not None:
             self._poll_timer.start()
         self._update_stop_all()
@@ -583,9 +701,11 @@ class PositionerDock(QDockWidget):
         row = self._rows.get(payload.get("axis"))
         if row is None:
             return
+        # No target_deg fallback: move_started with position_deg=null
+        # (first move of an axis) must NOT show the destination as the
+        # current position — the readout keeps its last value (or "—")
+        # until move_complete / the pause "stopped" event reports truth.
         position = payload.get("position_deg")
-        if position is None and payload.get("event") == "move_started":
-            position = payload.get("target_deg")
         if position is not None:
             row.set_position(float(position))
         kind = payload.get("event")

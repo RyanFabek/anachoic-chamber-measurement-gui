@@ -30,7 +30,7 @@ ACCENT_HOVER = "#6db5ff"
 OK = "#22c55e"             # connected / verified / completed
 WARN = "#d4a72c"           # quirks, paused, overridden
 DANGER = "#ef4444"         # errors, RF ON, abort / stop controls
-DANGER_HOVER = "#f87171"
+DANGER_HOVER = "#dc2626"   # darken on hover: white text stays >=4.5:1 (AA)
 
 # Derived interaction shades (exported so widgets never invent colors)
 BG_HOVER = "#2e3440"          # raised surface under the pointer
@@ -40,7 +40,7 @@ BORDER_DIM = "#2a2f38"        # border of disabled controls
 TEXT_DISABLED = "#667084"     # disabled-group text
 TEXT_BRIGHT = "#ffffff"       # text on saturated accent/danger fills
 ACCENT_PRESSED = "#3b8fe8"
-DANGER_PRESSED = "#dc2626"
+DANGER_PRESSED = "#b91c1c"
 
 
 def rgba(hex_color: str, alpha: float) -> str:
