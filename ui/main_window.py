@@ -603,11 +603,28 @@ class MainWindow(QMainWindow):
     # Perspectives
     # ==================================================================
 
+    def _apply_default_dock_sizes(self) -> None:
+        """Give the stock layouts breathing room. QMainWindow otherwise
+        sizes docks from content sizeHints, which left the left column
+        (instruments/positioner/queue) too narrow to read."""
+        left = [self.instruments_dock, self.positioner_dock,
+                self.queue_dock]
+        self.resizeDocks(left, [430] * len(left),
+                         Qt.Orientation.Horizontal)
+        # Vertical split of the left column: instruments needs the most.
+        self.resizeDocks(left, [430, 290, 220], Qt.Orientation.Vertical)
+        right = [self.sequence_dock, self.run_dock, self.results_dock,
+                 self.polar_dock, self.rect_dock, self.heatmap_dock]
+        self.resizeDocks(right, [540] * len(right),
+                         Qt.Orientation.Horizontal)
+        self.resizeDocks([self.log_dock], [190], Qt.Orientation.Vertical)
+
     def apply_default_perspective(self, name: str) -> None:
         """Stock layouts; PerspectiveManager calls this when no saved
         state exists for ``name``."""
         for dock in self._docks:
             dock.setVisible(True)
+        self._apply_default_dock_sizes()
         if name == "Authoring":
             # sequence + instruments prominent, plots hidden
             for dock in (self.polar_dock, self.rect_dock,
@@ -651,6 +668,6 @@ def main() -> int:
     app = QApplication(sys.argv)
     theme.apply_theme(app)
     window = MainWindow()
-    window.resize(1400, 900)
+    window.resize(1520, 960)
     window.show()
     return app.exec()

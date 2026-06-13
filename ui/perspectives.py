@@ -24,7 +24,11 @@ from PyQt6.QtCore import QByteArray, QObject, pyqtSignal
 
 PERSPECTIVES = ("Authoring", "Running", "Review")
 
-_STATE_VERSION = 1  # passed to saveState/restoreState
+# Passed to saveState/restoreState. v2: default dock sizing reworked
+# (left column was coming up too narrow) — bumping the version makes
+# restoreState reject v1 layouts so everyone falls back to the new stock
+# defaults once; personal tweaks re-save under v2 from then on.
+_STATE_VERSION = 2
 
 
 class PerspectiveManager(QObject):

@@ -185,6 +185,9 @@ class InstrumentsDock(QDockWidget):
         self._cards: dict[str, _InstrumentCard] = {}
 
         body = QWidget()
+        # Floor below which the profile chooser + cards become unreadable;
+        # the stock layout widths live in MainWindow._apply_default_dock_sizes.
+        body.setMinimumWidth(340)
         outer = QVBoxLayout(body)
 
         chooser = QHBoxLayout()

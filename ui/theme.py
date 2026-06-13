@@ -476,6 +476,14 @@ def apply_theme(app) -> None:
 
     app.setStyle("Fusion")
 
+    # Fusion's default base font is 9pt on most Linux setups — visibly
+    # small at modern DPIs. Floor it at 10pt; respect anything larger
+    # the platform/user already configured.
+    font = app.font()
+    if font.pointSize() != -1 and font.pointSize() < 10:
+        font.setPointSize(10)
+        app.setFont(font)
+
     palette = QPalette()
     role = QPalette.ColorRole
     group = QPalette.ColorGroup

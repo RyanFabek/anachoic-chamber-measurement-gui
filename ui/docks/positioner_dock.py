@@ -273,6 +273,7 @@ class PositionerDock(QDockWidget):
 
         # ---- UI ----------------------------------------------------------
         body = QWidget()
+        body.setMinimumWidth(340)  # axis rows need room for jog + spinbox
         outer = QVBoxLayout(body)
 
         self._banner = QLabel("run active — manual control locked")
