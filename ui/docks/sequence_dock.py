@@ -1,10 +1,18 @@
 """
 sequence_dock.py — Blockly placeholder + JSON preview/editor.
 
-Phase 1: the Blockly block editor is a QWebEngineView STUB (placeholder
-page). When PyQt6-WebEngine is missing the dock degrades gracefully to a
-plain label, and authoring happens in the JSON editor below, which
-validates against ``contracts/schemas/sequence.schema.json`` on Apply.
+The Blockly block editor is still a PLACEHOLDER (a styled QLabel).
+Authoring happens in the JSON editor below, which validates against
+``contracts/schemas/sequence.schema.json`` on Apply.
+
+NOTE: the placeholder was originally a QWebEngineView stub. An embedded
+Chromium composites into its own NATIVE child window; on hosts with a
+shaky GPU/Wayland stack (GBM/EGL fallback, "Compositor returned null
+texture") that native window lags Qt reparenting/resizes and ghosts —
+observed as cascading/flashing windows. A static note needs no browser;
+when the real Blockly view lands, bring QWebEngineView back behind a
+feature flag and consider QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu as
+the fallback for such hosts.
 """
 
 from __future__ import annotations
@@ -21,23 +29,12 @@ from PyQt6.QtCore import Qt
 from ui import theme
 from ui.schemas import validation_errors
 
-try:  # optional dependency; degrade to a plain placeholder widget
-    from PyQt6.QtWebEngineWidgets import QWebEngineView
-    _HAVE_WEBENGINE = True
-except ImportError:  # pragma: no cover
-    _HAVE_WEBENGINE = False
-
-_PLACEHOLDER_HTML = f"""
-<html><body style="font-family: sans-serif; color: {theme.TEXT_MUTED};
-                   background: {theme.BG_PANEL};
-                   display: flex; align-items: center; justify-content: center;">
-  <div style="text-align: center;">
-    <h2>Blockly block editor</h2>
-    <p>Phase 2 — this view will host the Blockly workspace.<br>
-       For now, author sequences in the JSON editor below.</p>
-  </div>
-</body></html>
-"""
+_PLACEHOLDER_RICH_TEXT = (
+    "<div style='text-align: center;'>"
+    "<h2 style='margin-bottom: 6px;'>Blockly block editor</h2>"
+    "<p>Phase 2 — this view will host the Blockly workspace.<br>"
+    "For now, author sequences in the JSON editor below.</p></div>"
+)
 
 
 class SequenceDock(QDockWidget):
@@ -54,17 +51,14 @@ class SequenceDock(QDockWidget):
         outer = QVBoxLayout(body)
         splitter = QSplitter(Qt.Orientation.Vertical)
 
-        # ---- Blockly stub (QWebEngineView when available) ----------------
-        if _HAVE_WEBENGINE:
-            self._blockly = QWebEngineView()
-            self._blockly.setHtml(_PLACEHOLDER_HTML)
-        else:
-            self._blockly = QLabel(
-                "Blockly editor (Phase 2) — PyQt6-WebEngine not installed;\n"
-                "author sequences in the JSON editor below.")
-            self._blockly.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._blockly.setStyleSheet(
-                f"color: {theme.TEXT_MUTED}; font-style: italic;")
+        # ---- Blockly placeholder (plain widget — see module docstring) ----
+        self._blockly = QLabel(_PLACEHOLDER_RICH_TEXT)
+        self._blockly.setTextFormat(Qt.TextFormat.RichText)
+        self._blockly.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._blockly.setWordWrap(True)
+        self._blockly.setStyleSheet(
+            f"color: {theme.TEXT_MUTED}; background: {theme.BG_PANEL};"
+            f" border: 1px dashed {theme.BORDER}; border-radius: 8px;")
         splitter.addWidget(self._blockly)
 
         # ---- JSON preview / editor ---------------------------------------
